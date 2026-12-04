@@ -701,7 +701,7 @@ pub(crate) async fn hybrid_search_embedded(
                     sys.config.recency_penalty_cap,
                 );
             let embedding = c.embedding.clone().unwrap_or_default();
-            let mut item = search_result_item(c, final_score);
+            let mut item = search_result_item_for(c, final_score, &keywords);
             item.on_topic = on_topic;
             items.push((item, embedding));
             if items.len() >= candidate_limit {
@@ -738,11 +738,82 @@ pub(crate) async fn hybrid_search_embedded(
 }
 
 pub(crate) fn search_result_item(c: MemoryChunk, score: f32) -> SearchResultItem {
+    search_result_item_for(c, score, &[])
+}
+
+const SNIPPET: usize = 600;
+const SNIPPET_HEAD: usize = 150;
+const SNIPPET_LEAD: usize = 100;
+
+/// What a result shows of a long record: its opening, then the window where the
+/// query's keywords cluster. Without this a match deep in a pasted email stays
+/// hidden behind the first 600 characters and reads as "not there".
+fn excerpt(text: &str, keywords: &[String]) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let head = || chars.iter().take(SNIPPET).collect::<String>();
+    if chars.len() <= SNIPPET || keywords.is_empty() {
+        return head();
+    }
+    // Lowercase char by char so positions stay aligned with `chars`.
+    let lower: Vec<char> = chars
+        .iter()
+        .map(|c| c.to_lowercase().next().unwrap_or(*c))
+        .collect();
+    let mut hits: Vec<(usize, usize, usize)> = Vec::new(); // (start, end, keyword)
+    for (k, word) in keywords.iter().enumerate() {
+        let word: Vec<char> = word.to_lowercase().chars().collect();
+        if word.is_empty() || word.len() > lower.len() {
+            continue;
+        }
+        for start in 0..=lower.len() - word.len() {
+            if lower[start..start + word.len()] == word[..] {
+                hits.push((start, start + word.len(), k));
+            }
+        }
+    }
+    let width = SNIPPET - SNIPPET_HEAD;
+    let mut best: Option<(usize, usize, usize)> = None; // (distinct keywords, window start, last hit end)
+    for &(anchor, _, _) in &hits {
+        let from = anchor.saturating_sub(SNIPPET_LEAD);
+        let inside: Vec<_> = hits
+            .iter()
+            .filter(|(s, e, _)| *s >= from && *e <= from + width)
+            .collect();
+        let mut seen: Vec<usize> = inside.iter().map(|h| h.2).collect();
+        seen.sort_unstable();
+        seen.dedup();
+        let end = inside.iter().map(|h| h.1).max().unwrap_or(anchor);
+        if best.is_none_or(|(count, _, _)| seen.len() > count) {
+            best = Some((seen.len(), from, end));
+        }
+    }
+    match best {
+        Some((_, from, end)) if end > SNIPPET => {
+            let from = from.max(SNIPPET_HEAD);
+            let to = (from + width).min(chars.len());
+            let mut out: String = chars[..SNIPPET_HEAD].iter().collect();
+            out.push_str(" … ");
+            out.extend(&chars[from..to]);
+            if to < chars.len() {
+                out.push_str(" …");
+            }
+            out
+        }
+        _ => head(),
+    }
+}
+
+/// A result whose text is cut around `keywords` when the record is long.
+pub(crate) fn search_result_item_for(
+    c: MemoryChunk,
+    score: f32,
+    keywords: &[String],
+) -> SearchResultItem {
     let redacted = redact_text(&c.document);
     SearchResultItem {
         id: c.id,
         project: c.project,
-        document: redacted.chars().take(600).collect(),
+        document: excerpt(&redacted, keywords),
         doc_len: redacted.chars().count(),
         score,
         timestamp: c.updated_at.to_rfc3339(),
@@ -2478,6 +2549,27 @@ mod on_topic_tests {
                 "{prompt}: {kept:?}"
             );
         }
+    }
+
+    #[test]
+    fn excerpt_shows_where_a_deep_match_is() {
+        let filler = "가나다 ".repeat(400);
+        let doc = format!("메일 원문 {filler}글은 올린 뒤 최소 1년 이상 유지하겠습니다. {filler}");
+        let keywords = vec!["1년".to_string(), "유지".to_string()];
+        let shown = excerpt(&doc, &keywords);
+        assert!(shown.starts_with("메일 원문"));
+        assert!(shown.contains("최소 1년 이상 유지"));
+        assert!(shown.chars().count() <= SNIPPET + 10);
+        // Near the start, or without keywords, the opening is enough.
+        let early = format!("1년 유지 {filler}");
+        assert_eq!(
+            excerpt(&early, &keywords),
+            early.chars().take(SNIPPET).collect::<String>()
+        );
+        assert_eq!(
+            excerpt(&doc, &[]),
+            doc.chars().take(SNIPPET).collect::<String>()
+        );
     }
 
     #[test]

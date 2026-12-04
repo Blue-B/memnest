@@ -4,6 +4,13 @@
 
 All notable changes to the `memnest` Rust engine are recorded here.
 
+## [Unreleased]
+
+### Changed
+
+- Search results show where a long record matches. A record longer than 600 characters is shown as its first 150 characters, then the 450-character window where the query's keywords cluster, instead of only its first 600 characters. On a copy of a real store (60 questions taken from deep inside 1,500+ character records), the matching words were visible in 0 of the 18 results that found the record before and in 17 of 18 after. Ranking is unchanged.
+- Task cards: a user message longer than 1,000 characters is still cut in the card log, but now ends with `… [clipped: N chars in full; search the transcript for the rest]`. The card rule tells the model to search the full transcript before saying something was never said or agreed.
+
 ## [0.6.0] - 2026-11-14
 
 ### Security

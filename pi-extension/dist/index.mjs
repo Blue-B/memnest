@@ -4460,8 +4460,13 @@ var PAGE = 50;
 var LOG = "## User's own words (kept verbatim by memnest, oldest first)";
 var LOG_MAX = 8e3;
 var MESSAGE_MAX = 1e3;
+var logLine = (prompt, at = stamp()) => {
+  const line2 = prompt.replace(/\s+/g, " ").trim();
+  const total = [...line2].length;
+  return total <= MESSAGE_MAX ? `- ${at} ${line2}` : `- ${at} ${[...line2].slice(0, MESSAGE_MAX).join("")} \u2026 [clipped: ${total} chars in full; search the transcript for the rest]`;
+};
 var TITLE_MAX = 120;
-var RULE = "The user's stated policies and prohibitions for this task take priority over your own analysis and earlier plans. If a proposal would go against one, first quote the user's words it conflicts with and ask before proposing it. The card's next steps are a plan, not approval: before changing, submitting, publishing, or deleting anything the user has not approved in this conversation, say what you will do and ask. When a user message is about other work than this card, call task_card close for it before answering, so that message stays out of the card.";
+var RULE = "The user's stated policies and prohibitions for this task take priority over your own analysis and earlier plans. If a proposal would go against one, first quote the user's words it conflicts with and ask before proposing it. The card's next steps are a plan, not approval: before changing, submitting, publishing, or deleting anything the user has not approved in this conversation, say what you will do and ask. A card is a summary and long logged messages are clipped: before telling the user something was never said or agreed, search the full transcript with memory_search. When a user message is about other work than this card, call task_card close for it before answering, so that message stays out of the card.";
 var NO_CARDS = "[memnest task cards] No saved task cards were found. Work that spans sessions gets a task card. When the user picks up ongoing work from an earlier day or session (asks for today's next steps, refers to yesterday, or continues a project), or starts work that will go on later, save a card with task_card action=save in this run, as soon as the task is clear; memnest then keeps the user's messages in it verbatim. Single facts still go to memory_remember; the card holds the task's goal, decisions, state, and next steps.";
 var REMEMBER_NO_CARD = "[memnest task cards] No task card is open in this session. If this fact belongs to ongoing work that started on an earlier day or will go on later, also save a task card for that work with task_card action=save in this run (open the existing card instead if one covers it). Single facts from one-off tasks need no card.";
 var COMPACTED_NO_CARD = "[memnest task cards] The conversation was just compacted and no task card is open. If this work continues from an earlier session or will go on in a later one, save a task card with task_card action=save in this run, so the goal, decisions, and the user's words survive; if it is a one-off task, ignore this.";
@@ -4678,7 +4683,7 @@ ${compose(fresh.body, card.log)}` });
     const previous = open.at(-1);
     if (previous?.id && memoryReadAllowed(ctx)) void attachPending(previous).catch(() => {
     });
-    if (prompt && !prompt.startsWith("/")) pending.push(`- ${stamp()} ${prompt.replace(/\s+/g, " ").slice(0, MESSAGE_MAX)}`);
+    if (prompt && !prompt.startsWith("/")) pending.push(logLine(prompt));
     if (!memoryReadAllowed(ctx)) return;
     for (const c of open)
       if (c.body === void 0) {

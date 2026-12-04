@@ -37,11 +37,19 @@ const PAGE = 50;
 const LOG = "## User's own words (kept verbatim by memnest, oldest first)";
 const LOG_MAX = 8000;
 const MESSAGE_MAX = 1000;
+// Say so when the log keeps only the start: a pasted email's terms often sit in the cut part.
+export const logLine = (prompt: string, at = stamp()): string => {
+	const line = prompt.replace(/\s+/g, " ").trim();
+	const total = [...line].length;
+	return total <= MESSAGE_MAX
+		? `- ${at} ${line}`
+		: `- ${at} ${[...line].slice(0, MESSAGE_MAX).join("")} … [clipped: ${total} chars in full; search the transcript for the rest]`;
+};
 const TITLE_MAX = 120;
 // Measured on a real long session: with this line the model stopped overriding the user's
 // standing instructions with its own analysis far more often (see docs/task-cards.md).
 const RULE =
-	"The user's stated policies and prohibitions for this task take priority over your own analysis and earlier plans. If a proposal would go against one, first quote the user's words it conflicts with and ask before proposing it. The card's next steps are a plan, not approval: before changing, submitting, publishing, or deleting anything the user has not approved in this conversation, say what you will do and ask. When a user message is about other work than this card, call task_card close for it before answering, so that message stays out of the card.";
+	"The user's stated policies and prohibitions for this task take priority over your own analysis and earlier plans. If a proposal would go against one, first quote the user's words it conflicts with and ask before proposing it. The card's next steps are a plan, not approval: before changing, submitting, publishing, or deleting anything the user has not approved in this conversation, say what you will do and ask. A card is a summary and long logged messages are clipped: before telling the user something was never said or agreed, search the full transcript with memory_search. When a user message is about other work than this card, call task_card close for it before answering, so that message stays out of the card.";
 // Without this line the model kept using memory_remember for multi-day work and never saved a card (pi session of 2026-11-04).
 // The concrete examples matter: with an abstract wording, English requests that resumed yesterday's work got a card 2 of 6 times.
 const NO_CARDS =
@@ -329,7 +337,7 @@ export function installTaskCards(pi: any, call: Call): { status: () => Promise<s
 		// Hosts without agent_settled: earlier runs' messages go to the card still open.
 		const previous = open.at(-1);
 		if (previous?.id && memoryReadAllowed(ctx)) void attachPending(previous).catch(() => {});
-		if (prompt && !prompt.startsWith("/")) pending.push(`- ${stamp()} ${prompt.replace(/\s+/g, " ").slice(0, MESSAGE_MAX)}`);
+		if (prompt && !prompt.startsWith("/")) pending.push(logLine(prompt));
 		if (!memoryReadAllowed(ctx)) return;
 		for (const c of open)
 			if (c.body === undefined) {

@@ -4,6 +4,12 @@
 
 All notable changes to `pi-memnest` are recorded here.
 
+## [Unreleased]
+
+### Changed
+
+- Task cards: a user message longer than 1,000 characters ends with `… [clipped: N chars in full; search the transcript for the rest]` in the card log, and the card rule tells the model to search the full transcript before saying something was never said or agreed.
+
 ## [0.6.0] - 2026-11-14
 
 ### Security

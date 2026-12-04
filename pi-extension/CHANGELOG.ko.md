@@ -4,6 +4,12 @@
 
 `pi-memnest`의 주요 변경을 기록합니다.
 
+## [Unreleased]
+
+### 변경
+
+- 작업 카드: 1,000자가 넘는 사용자 메시지는 카드 기록 끝에 `… [clipped: 원래 글자 수 chars in full; search the transcript for the rest]`가 붙고, 카드 규칙에 "말한 적 없다고 답하기 전에 전체 기록을 검색하라"는 문장을 더했습니다.
+
 ## [0.6.0] - 2026-11-14
 
 ### 보안

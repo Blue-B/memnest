@@ -62,7 +62,7 @@ const MAX_SESSIONS: usize = 1000;
 const RULES_MAX: usize = 10;
 
 /// Measured on a real long session; see docs/task-cards.md.
-pub const RULE: &str = "The user's stated policies and prohibitions for this task take priority over your own analysis and earlier plans. If a proposal would go against one, first quote the user's words it conflicts with and ask before proposing it. The card's next steps are a plan, not approval: before changing, submitting, publishing, or deleting anything the user has not approved in this conversation, say what you will do and ask.";
+pub const RULE: &str = "The user's stated policies and prohibitions for this task take priority over your own analysis and earlier plans. If a proposal would go against one, first quote the user's words it conflicts with and ask before proposing it. The card's next steps are a plan, not approval: before changing, submitting, publishing, or deleting anything the user has not approved in this conversation, say what you will do and ask. A card is a summary and long logged messages are clipped: before telling the user something was never said or agreed, search the full transcript with memory_search.";
 const FORMAT: &str = "Sections: Goal; User policies and prohibitions (dated, close to the user's words, note repeats); Decisions and reasons; Done (what, where); Tried and failed (why); Current state (numbers); Next and waiting; Unverified. Keep what is still valid, move finished items to Done, no tool output, no guesses, under about 6000 characters. Do not copy the user's-own-words section; memnest keeps it.";
 
 pub fn tool_schema() -> Value {
@@ -263,8 +263,20 @@ fn stamp() -> String {
 }
 
 fn entry(prompt: &str) -> String {
-    format!("- {} {}", stamp(), clip(&one_line(prompt), MESSAGE_MAX))
+    let line = one_line(prompt);
+    let total = line.chars().count();
+    if total <= MESSAGE_MAX {
+        return format!("- {} {line}", stamp());
+    }
+    // Say so when the log keeps only the start: a pasted email's terms often sit in the cut part.
+    format!(
+        "- {} {} {CLIPPED_MARK}{total} chars in full; search the transcript for the rest]",
+        stamp(),
+        clip(&line, MESSAGE_MAX)
+    )
 }
+
+const CLIPPED_MARK: &str = "… [clipped: ";
 
 async fn set_text_or_project(
     system: &System,
@@ -865,6 +877,14 @@ pub async fn hook_endpoint(State(system): State<System>, Json(req): Json<Value>)
 mod tests {
     use super::*;
     use crate::server::api::test_support::build_system;
+
+    #[test]
+    fn clipped_messages_say_how_long_they_were() {
+        assert!(!entry("short").contains(CLIPPED_MARK));
+        let long = entry(&"가".repeat(MESSAGE_MAX + 500));
+        assert!(long.contains(CLIPPED_MARK));
+        assert!(long.contains(&format!("{} chars in full", MESSAGE_MAX + 500)));
+    }
 
     #[test]
     fn log_is_split_composed_and_bounded() {
