@@ -129,7 +129,7 @@ Any new dependency outside the allowed list must be reviewed before release.
 | [colorchoice](https://github.com/rust-cli/anstyle.git) | 1.0.5 | MIT OR Apache-2.0 | Copyright (c) Individual contributors |
 | [compact_str](https://github.com/ParkMyCar/compact_str) | 0.9.0 | MIT | Copyright (c) 2021 Parker Timmerman |
 | [console](https://github.com/console-rs/console) | 0.16.3 | MIT | Copyright (c) 2017 Armin Ronacher <armin.ronacher@active-4.com> |
-| [cookie](https://github.com/SergioBenitez/cookie-rs) | 0.18.1 | MIT OR Apache-2.0 | Copyright 2017 Sergio Benitez |
+| [cookie](https://github.com/SergioBenitez/cookie-rs) | 0.18.3 | MIT OR Apache-2.0 | Copyright 2017 Sergio Benitez |
 | [cookie_store](https://github.com/pfernie/cookie_store) | 0.22.1 | MIT OR Apache-2.0 | Copyright (c) 2017 |
 | [cpufeatures](https://github.com/RustCrypto/utils) | 0.2.17 | MIT OR Apache-2.0 | Copyright (c) 2020-2025 The RustCrypto Project Developers |
 | [cpufeatures](https://github.com/RustCrypto/utils) | 0.3.0 | MIT OR Apache-2.0 | Copyright (c) 2020-2025 The RustCrypto Project Developers |
@@ -173,7 +173,7 @@ Any new dependency outside the allowed list must be reviewed before release.
 | [flate2](https://github.com/rust-lang/flate2-rs) | 1.1.9 | MIT OR Apache-2.0 | Copyright (c) 2014-2026 Alex Crichton |
 | [fnv](https://github.com/servo/rust-fnv) | 1.0.7 | Apache-2.0 / MIT | Copyright (c) 2017 Contributors |
 | [foldhash](https://github.com/orlp/foldhash) | 0.2.0 | Zlib | Copyright (c) 2024 Orson Peters |
-| [form_urlencoded](https://github.com/servo/rust-url) | 1.2.2 | MIT OR Apache-2.0 | Copyright (c) 2013-2016 The rust-url developers |
+| [form_urlencoded](https://github.com/servo/rust-url) | 1.2.3 | MIT OR Apache-2.0 | Copyright (c) 2013-2016 The rust-url developers |
 | [fs2](https://github.com/danburkert/fs2-rs) | 0.4.3 | MIT/Apache-2.0 | Copyright (c) 2015 The Rust Project Developers |
 | [fs4](https://github.com/al8n/fs4-rs) | 0.13.1 | MIT OR Apache-2.0 | Copyright (c) 2015 The Rust Project Developers |
 | [futures-channel](https://github.com/rust-lang/futures-rs) | 0.3.32 | MIT OR Apache-2.0 | Copyright (c) 2016 Alex Crichton |
@@ -319,7 +319,7 @@ Any new dependency outside the allowed list must be reviewed before release.
 | [serde](https://github.com/serde-rs/serde) | 1.0.228 | MIT OR Apache-2.0 |  |
 | [serde_core](https://github.com/serde-rs/serde) | 1.0.228 | MIT OR Apache-2.0 |  |
 | [serde_derive](https://github.com/serde-rs/serde) | 1.0.228 | MIT OR Apache-2.0 |  |
-| [serde_json](https://github.com/serde-rs/json) | 1.0.149 | MIT OR Apache-2.0 |  |
+| [serde_json](https://github.com/serde-rs/json) | 1.0.157 | MIT OR Apache-2.0 |  |
 | [serde_path_to_error](https://github.com/dtolnay/path-to-error) | 0.1.20 | MIT OR Apache-2.0 |  |
 | [serde_urlencoded](https://github.com/nox/serde_urlencoded) | 0.7.1 | MIT/Apache-2.0 | Copyright (c) 2016 Anthony Ramine |
 | [sha2](https://github.com/RustCrypto/hashes) | 0.10.9 | MIT OR Apache-2.0 | Copyright (c) 2006-2009 Graydon Hoare |
@@ -387,7 +387,7 @@ Any new dependency outside the allowed list must be reviewed before release.
 | [untrusted](https://github.com/briansmith/untrusted) | 0.9.0 | ISC |  |
 | [ureq](https://github.com/algesten/ureq) | 3.3.0 | MIT OR Apache-2.0 | Copyright (c) 2019 Martin Algesten |
 | [ureq-proto](https://github.com/algesten/ureq-proto) | 0.6.0 | MIT OR Apache-2.0 | Copyright 2022 Martin Algesten |
-| [url](https://github.com/servo/rust-url) | 2.5.8 | MIT OR Apache-2.0 | Copyright (c) 2013-2025 The rust-url developers |
+| [url](https://github.com/servo/rust-url) | 2.5.9 | MIT OR Apache-2.0 | Copyright (c) 2013-2025 The rust-url developers |
 | [utf8-ranges](https://github.com/BurntSushi/utf8-ranges) | 1.0.5 | Unlicense/MIT | Copyright (c) 2015 Andrew Gallant |
 | [utf8-zero](https://github.com/algesten/utf8-zero) | 0.8.1 | MIT OR Apache-2.0 |  |
 | [utf8_iter](https://github.com/hsivonen/utf8_iter) | 1.0.4 | Apache-2.0 OR MIT |  |
@@ -702,7 +702,7 @@ limitations under the License.
 - serde 1.0.228
 - serde_core 1.0.228
 - serde_derive 1.0.228
-- serde_json 1.0.149
+- serde_json 1.0.157
 - serde_path_to_error 0.1.20
 - syn 2.0.117
 - thiserror 2.0.18
@@ -1105,7 +1105,7 @@ DEALINGS IN THE SOFTWARE.
 - fastrand 2.4.1
 - flate2 1.1.9
 - fnv 1.0.7
-- form_urlencoded 1.2.2
+- form_urlencoded 1.2.3
 - fs2 0.4.3
 - fs4 0.13.1
 - hashbrown 0.16.1
@@ -1150,7 +1150,7 @@ DEALINGS IN THE SOFTWARE.
 - unicode-normalization-alignments 0.1.12
 - unicode-segmentation 1.13.2
 - unicode-width 0.2.2
-- url 2.5.8
+- url 2.5.9
 - uuid 1.29.2
 
 </details>
@@ -1520,7 +1520,7 @@ For more information, please refer to <http://unlicense.org/>
 - serde 1.0.228
 - serde_core 1.0.228
 - serde_derive 1.0.228
-- serde_json 1.0.149
+- serde_json 1.0.157
 - serde_path_to_error 0.1.20
 - serde_urlencoded 0.7.1
 - syn 2.0.117
@@ -2958,11 +2958,11 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### 38. cookie 0.18.1
+### 38. cookie 0.18.3
 
 <details><summary>Used by</summary>
 
-- cookie 0.18.1
+- cookie 0.18.3
 
 </details>
 
@@ -3171,11 +3171,11 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### 39. cookie 0.18.1
+### 39. cookie 0.18.3
 
 <details><summary>Used by</summary>
 
-- cookie 0.18.1
+- cookie 0.18.3
 
 </details>
 
@@ -5505,11 +5505,11 @@ the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 ```
 
-### 69. form_urlencoded 1.2.2
+### 69. form_urlencoded 1.2.3
 
 <details><summary>Used by</summary>
 
-- form_urlencoded 1.2.2
+- form_urlencoded 1.2.3
 
 </details>
 
@@ -7582,7 +7582,7 @@ ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation a
 
 - idna 1.1.0
 - percent-encoding 2.3.2
-- url 2.5.8
+- url 2.5.9
 
 </details>
 

@@ -4,6 +4,10 @@
 
 All notable changes to the `memnest` Rust engine are recorded here.
 
+## [0.6.2] - 2026-12-10
+
+- Updated `cookie` to 0.18.3, `serde_json` to 1.0.157 and `url` to 2.5.9 to address five dependency advisories. The watcher format is unchanged from 0.6.1.
+
 ## [0.6.1] - 2026-12-10
 
 ### Fixed

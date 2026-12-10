@@ -11,7 +11,7 @@ Connects [pi](https://github.com/badlogic/pi-mono) to a running [memnest](https:
 Needs Node.js 20+, pi, and a memnest service (normally `http://127.0.0.1:3111`).
 
 ```bash
-pi install npm:pi-memnest@0.6.1
+pi install npm:pi-memnest@0.6.2
 ```
 
 If Memnest is already registered from a local path or another version, remove that entry first to avoid duplicate tools. A pinned version is not changed by `pi update --extensions`.

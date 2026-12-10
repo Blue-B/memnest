@@ -4,6 +4,10 @@
 
 All notable changes to `pi-memnest` are recorded here.
 
+## [0.6.2] - 2026-12-10
+
+- Version alignment with the core security release. No extension behavior changed since 0.6.1.
+
 ## [0.6.1] - 2026-12-10
 
 ### Changed
