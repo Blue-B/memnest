@@ -7,20 +7,20 @@
     "url": "https://github.com/Blue-B/memnest",
     "source": "github"
   },
-  "version": "0.6.0",
+  "version": "0.6.2",
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/Blue-B/memnest/releases/download/v0.6.0/memnest-v0.6.0-linux-x64.mcpb",
-      "fileSha256": "88c8da94b5860cf91a426193850d25487052df5c2bd42c69832596b25a5afa95",
+      "identifier": "https://github.com/Blue-B/memnest/releases/download/v0.6.2/memnest-v0.6.2-linux-x64.mcpb",
+      "fileSha256": "fb6be9fb0ad5da48c5dd9c5b43c42487862809f24bd50b66df4dfd7a59e36ab9",
       "transport": {
         "type": "stdio"
       }
     },
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/Blue-B/memnest/releases/download/v0.6.0/memnest-v0.6.0-darwin-arm64.mcpb",
-      "fileSha256": "1761cf6c063ba4c0aefeecd0658a3c338bd0c2d88e6234c5dcf8ec6709b6081e",
+      "identifier": "https://github.com/Blue-B/memnest/releases/download/v0.6.2/memnest-v0.6.2-darwin-arm64.mcpb",
+      "fileSha256": "bf119be72825a548c04e6738dba3221278654a02c2a22a11862e15e6c8686a48",
       "transport": {
         "type": "stdio"
       }
