@@ -37,7 +37,7 @@ Neither search method proves that the store contains an answer. Callers must tre
 
 SQLite holds every original record. Tantivy and HNSW hold derived indexes that can be rebuilt.
 
-A memory row and its `index_queue` job are written in one transaction. The job is cleared only after both indexes are durable. A crash leaves enough information for startup to finish or rebuild the interrupted work.
+A memory row and its `index_queue` job are written in one transaction. The job is cleared after the keyword index commits and the vector change can be recovered from a checkpoint plus SQLite's changed IDs. A crash leaves enough information for startup to finish or rebuild the interrupted work.
 
 Only one process may write a data directory. A second writer is rejected instead of racing SQLite and the indexes.
 

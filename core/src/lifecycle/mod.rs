@@ -249,45 +249,24 @@ pub async fn prune_trash(system: Arc<RwLock<MemorySystem>>) -> Result<usize> {
     );
     let cutoff = chrono::Utc::now() - chrono::Duration::days(days);
 
-    let mut to_delete: Vec<crate::models::MemoryChunk> = Vec::new();
-    {
-        let db = sys.db.read().await;
-        let trash = db
-            .get_chunks_by_project("_trash", 1_000_000)
-            .unwrap_or_default();
-        for chunk in trash {
-            let expired = chunk
-                .metadata
-                .trashed_at
-                .as_deref()
-                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-                .map(|dt| dt.with_timezone(&chrono::Utc) < cutoff)
-                .unwrap_or(false);
-            if expired {
-                to_delete.push(chunk);
-            }
+    let cutoff = cutoff.to_rfc3339();
+    let candidates = sys.db.read().await.expired_trash_ids(&cutoff)?;
+    let mut deleted = 0;
+    for id in candidates {
+        if sys
+            .db
+            .write()
+            .await
+            .delete_expired_trash(&id, &cutoff, |chunk| {
+                archive_chunk_before_delete(&sys.config.data_dir, chunk)
+            })?
+        {
+            deleted += 1;
         }
     }
-
-    let deleted = if !to_delete.is_empty() {
-        let mut count = 0usize;
-        {
-            let db = sys.db.write().await;
-            for chunk in &to_delete {
-                archive_chunk_before_delete(&sys.config.data_dir, chunk);
-                if db.delete_chunk(&chunk.id)? {
-                    count += 1;
-                }
-            }
-        }
-        if count > 0 {
-            sys.sync_pending_indexes().await?;
-        }
-        tracing::info!("trash_gc: hard-deleted {} expired trash rows", count);
-        count
-    } else {
-        0
-    };
+    if deleted > 0 {
+        sys.sync_pending_indexes().await?;
+    }
 
     append_audit_log(
         &sys.config.data_dir,

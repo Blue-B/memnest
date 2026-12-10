@@ -966,11 +966,6 @@ fn transcript_chunk_id(project: &str, metadata: &Metadata) -> Option<String> {
     Some(format!("transcript_{}", &digest[..32]))
 }
 
-async fn repair_transcript_indexes(sys: &MemorySystem, chunk: &MemoryChunk) -> anyhow::Result<()> {
-    sys.db.read().await.queue_index_upsert(&chunk.id)?;
-    sys.sync_pending_indexes().await
-}
-
 pub async fn add(
     State(system): State<Arc<RwLock<MemorySystem>>>,
     Json(req): Json<AddRequest>,
@@ -1045,10 +1040,11 @@ pub(crate) async fn add_impl(
             }
         };
         match existing {
-            Ok(Some(chunk)) => {
+            Ok(Some(_)) => {
                 let repair = {
                     let sys = system.read().await;
-                    repair_transcript_indexes(&sys, &chunk).await
+                    // An interrupted write is already in the durable queue.
+                    sys.sync_pending_indexes().await
                 };
                 let mut map = HashMap::new();
                 map.insert("id".to_string(), id.clone());

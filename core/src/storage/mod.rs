@@ -167,9 +167,15 @@ impl Database {
                 generation INTEGER NOT NULL DEFAULT 1,
                 updated_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS vector_delta (chunk_id TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS index_meta (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
+            );
+
+            -- A downgrade rebuilt the checkpoint but did not know this table.
+            DELETE FROM vector_delta WHERE EXISTS (
+                SELECT 1 FROM index_meta WHERE key='schema_version' AND value='1'
             );
 
             -- Recall history and its feedback table are gone. recall_events
@@ -646,20 +652,6 @@ impl Database {
         Ok(chunks)
     }
 
-    pub fn queue_index_upsert(&self, id: &str) -> Result<()> {
-        let conn = self.pool.get()?;
-        conn.execute(
-            "INSERT INTO index_queue (chunk_id, operation, generation, updated_at)
-             VALUES (?1, 'upsert', 1, ?2)
-             ON CONFLICT(chunk_id) DO UPDATE SET
-                 operation = excluded.operation,
-                 generation = index_queue.generation + 1,
-                 updated_at = excluded.updated_at",
-            params![id, Utc::now().to_rfc3339()],
-        )?;
-        Ok(())
-    }
-
     pub fn pending_index_ops(&self) -> Result<Vec<(String, String, i64)>> {
         let conn = self.pool.get()?;
         let mut stmt = conn.prepare(
@@ -684,7 +676,7 @@ impl Database {
             [],
             |row| row.get(0),
         )?;
-        Ok(version.as_deref() != Some("1") || pending)
+        Ok(!matches!(version.as_deref(), Some("1" | "1+vector-delta")) || pending)
     }
 
     pub fn complete_index_ops(&self, completed: &[(String, i64)]) -> Result<()> {
@@ -693,7 +685,11 @@ impl Database {
         }
         let mut conn = self.pool.get()?;
         let tx = conn.transaction()?;
+        // The checkpoint plus these IDs and the authoritative SQLite rows
+        // recover the vector index. Older binaries rebuild on this marker.
+        tx.execute("INSERT OR REPLACE INTO index_meta (key,value) VALUES ('schema_version','1+vector-delta')", [])?;
         for (id, generation) in completed {
+            tx.execute("INSERT OR IGNORE INTO vector_delta VALUES (?1)", [id])?;
             tx.execute(
                 "DELETE FROM index_queue WHERE chunk_id = ?1 AND generation = ?2",
                 params![id, generation],
@@ -703,10 +699,31 @@ impl Database {
         Ok(())
     }
 
+    pub fn vector_delta_ids(&self) -> Result<Vec<String>> {
+        let conn = self.pool.get()?;
+        let mut stmt = conn.prepare("SELECT chunk_id FROM vector_delta ORDER BY chunk_id")?;
+        Ok(stmt
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn finish_vector_checkpoint(&self) -> Result<()> {
+        let mut conn = self.pool.get()?;
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM vector_delta", [])?;
+        tx.execute(
+            "INSERT OR REPLACE INTO index_meta (key,value) VALUES ('schema_version','1')",
+            [],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn complete_index_rebuild(&self) -> Result<()> {
         let mut conn = self.pool.get()?;
         let tx = conn.transaction()?;
         tx.execute("DELETE FROM index_queue", [])?;
+        tx.execute("DELETE FROM vector_delta", [])?;
         tx.execute(
             "INSERT OR REPLACE INTO index_meta (key, value) VALUES ('schema_version', '1')",
             [],
@@ -951,6 +968,61 @@ impl Database {
             )
             .optional()?
             .unwrap_or_else(|| id.to_string());
+        let affected = Self::delete_canonical(&tx, &canonical_id)?;
+        tx.commit()?;
+        Ok(affected)
+    }
+
+    pub(crate) fn expired_trash_ids(&self, cutoff: &str) -> Result<Vec<String>> {
+        let conn = self.pool.get()?;
+        let mut stmt = conn.prepare(
+            "SELECT id FROM chunks WHERE project='_trash'
+            AND julianday(json_extract(metadata,'$.trashed_at')) < julianday(?1)",
+        )?;
+        Ok(stmt
+            .query_map([cutoff], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(crate) fn delete_expired_trash(
+        &self,
+        id: &str,
+        cutoff: &str,
+        archive: impl FnOnce(&MemoryChunk),
+    ) -> Result<bool> {
+        let mut conn = self.pool.get()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        {
+            let mut stmt = tx.prepare(
+                "SELECT id,project,document,embedding,metadata,created_at,updated_at
+                FROM chunks WHERE id=?1 AND project='_trash'
+                AND julianday(json_extract(metadata,'$.trashed_at')) < julianday(?2)",
+            )?;
+            let mut rows = stmt.query([id, cutoff])?;
+            let Some(row) = rows.next()? else {
+                return Ok(false);
+            };
+            let chunk = self.row_to_chunk(row)?;
+            // SQLite also accepts date-only and numeric dates. Never widen
+            // the prior RFC 3339 retention policy for destructive operations.
+            let cutoff = chrono::DateTime::parse_from_rfc3339(cutoff)?;
+            if !chunk
+                .metadata
+                .trashed_at
+                .as_deref()
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                .is_some_and(|at| at < cutoff)
+            {
+                return Ok(false);
+            }
+            archive(&chunk);
+        }
+        let removed = Self::delete_canonical(&tx, id)?;
+        tx.commit()?;
+        Ok(removed)
+    }
+
+    fn delete_canonical(tx: &rusqlite::Transaction<'_>, canonical_id: &str) -> Result<bool> {
         tx.execute(
             "DELETE FROM memory_aliases WHERE alias_id = ?1 OR canonical_id = ?1",
             params![canonical_id],
@@ -959,7 +1031,7 @@ impl Database {
         if affected > 0 {
             // The deterministic ID remains recognizable even after metadata
             // edits. Manual UUID IDs never receive replay tombstones.
-            if is_transcript_id(&canonical_id) {
+            if is_transcript_id(canonical_id) {
                 tx.execute(
                     "INSERT OR IGNORE INTO transcript_tombstones (id) VALUES (?1)",
                     params![canonical_id],
@@ -975,7 +1047,6 @@ impl Database {
                 params![canonical_id, Utc::now().to_rfc3339()],
             )?;
         }
-        tx.commit()?;
         Ok(affected > 0)
     }
 
@@ -1751,6 +1822,34 @@ mod tests {
                 .unwrap();
             assert_eq!(present, 0, "legacy table {table} should be dropped on open");
         }
+    }
+
+    #[tokio::test]
+    async fn gc_rechecks_restore_and_retrash_after_candidate_selection() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Database::new(dir.path()).await?;
+        let chunk = sample_chunk("p", "keep restored data", Importance::Knowledge);
+        db.insert_chunk(&chunk)?;
+        let old = "2000-01-01T00:00:00Z";
+        let cutoff = "2000-02-01T00:00:00Z";
+        db.trash_chunk(&chunk.id, old)?;
+        assert_eq!(db.expired_trash_ids(cutoff)?, [chunk.id.clone()]);
+        db.restore_chunk(&chunk.id)?;
+        assert!(!db.delete_expired_trash(&chunk.id, cutoff, |_| panic!("archived restored row"))?);
+        assert_eq!(db.get_chunk(&chunk.id)?.unwrap().project, "p");
+        db.trash_chunk(&chunk.id, "2000-01-01")?;
+        assert!(!db.delete_expired_trash(&chunk.id, cutoff, |_| panic!("invalid timestamp"))?);
+        db.restore_chunk(&chunk.id)?;
+        db.trash_chunk(&chunk.id, "2000-03-01T00:00:00Z")?;
+        assert!(!db.delete_expired_trash(&chunk.id, cutoff, |_| panic!("archived fresh trash"))?);
+        assert!(
+            db.delete_expired_trash(&chunk.id, "2000-04-01T00:00:00Z", |row| assert_eq!(
+                row.id,
+                chunk.id
+            ))?
+        );
+        assert!(db.get_chunk(&chunk.id)?.is_none());
+        Ok(())
     }
 
     #[tokio::test]

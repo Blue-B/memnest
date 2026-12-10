@@ -90,6 +90,8 @@ enum CliCommand {
         #[arg(long)]
         no_recall: bool,
     },
+    /// Print portable watcher positions as v2 JSON; no running server or memory DB is needed.
+    WatchExport,
     /// Follow local session transcripts and store new turns automatically, so
     /// any host that writes one gets AutoLog without an extension.
     Watch {
@@ -175,6 +177,12 @@ async fn main() -> anyhow::Result<()> {
             }
             // Talks to the service over HTTP like any other adapter, so it also
             // stays off the paths that open the data directory.
+            CliCommand::WatchExport => {
+                std::io::Write::write_all(
+                    &mut std::io::stdout().lock(),
+                    &memnest::watch::export_cursors(&config.data_dir)?,
+                )?;
+            }
             CliCommand::Watch {
                 url,
                 paths,
@@ -444,7 +452,12 @@ fn backup_key_warning(backup: &Path) -> Option<String> {
 }
 
 fn restore_data_dir(source: &Path, target: &Path, force: bool) -> anyhow::Result<()> {
+    let normalized: std::path::PathBuf = target.components().collect();
+    let target = normalized.as_path();
     validate_source_target(source, target)?;
+    if target.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
+        bail!("use the real directory, not a symlink, as the restore target");
+    }
     if target.exists() && !target.is_dir() {
         bail!("data directory is not a directory: {}", target.display());
     }
@@ -461,10 +474,10 @@ fn restore_data_dir(source: &Path, target: &Path, force: bool) -> anyhow::Result
         );
     }
 
-    let parent = target.parent().unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(parent)?;
     let _target_lock = memnest::acquire_writer_lock(target)
         .context("cannot restore while another memnest writer is active")?;
+    let _watch_lock = memnest::acquire_watch_lock(target)
+        .context("stop the watcher before restoring its cursor database")?;
     let _legacy_target_lock = acquire_legacy_writer_lock(target)?;
     let staging = sibling_temp_path(target, "restore-staging");
     if let Err(error) =
@@ -520,15 +533,33 @@ fn create_private_dir(path: &Path) -> anyhow::Result<()> {
 
 fn create_consistent_snapshot(source: &Path, target: &Path) -> anyhow::Result<()> {
     create_private_dir(target)?;
+    if source.join("watch-cursors.db").exists() && !source.join("watch-state.json").is_file() {
+        bail!("cannot back up a cursor database without its watch header");
+    }
     for entry in
         std::fs::read_dir(source).with_context(|| format!("failed to read {}", source.display()))?
     {
         let entry = entry?;
         let name = entry.file_name();
         let name_text = name.to_string_lossy();
+        if name_text == "watch-state.json" {
+            if entry.file_type()?.is_symlink() {
+                bail!("refusing to back up symlinked watch state");
+            }
+            std::fs::write(
+                target.join("watch-state.json"),
+                memnest::watch::export_cursors(source)?,
+            )?;
+            continue;
+        }
         if matches!(
             name_text.as_ref(),
-            "memory.db"
+            "watch-state.json.tmp"
+                | "watch-cursors.db"
+                | "watch-cursors.db-journal"
+                | "watch-cursors.db-wal"
+                | "watch-cursors.db-shm"
+                | "memory.db"
                 | "memory.db-wal"
                 | "memory.db-shm"
                 | "vectors"
@@ -783,6 +814,14 @@ mod tests {
         assert_eq!(read_test_marker(&backup), "source");
         assert!(!backup.join("vectors").exists());
         assert!(backup_key_warning(&backup).is_none());
+        let watcher = memnest::acquire_watch_lock(&source).unwrap();
+        assert!(
+            restore_data_dir(&backup, &source, true)
+                .unwrap_err()
+                .to_string()
+                .contains("stop the watcher")
+        );
+        drop(watcher);
         std::fs::write(source.join("master.key"), "key").unwrap();
         let keyed = temp.path().join("keyed-backup");
         backup_data_dir(&source, &keyed).unwrap();

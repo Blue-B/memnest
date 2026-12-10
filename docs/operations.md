@@ -10,7 +10,7 @@ For what memnest is and how to connect an agent, start at the [README](../README
 
 ## Requirements
 
-Core v0.6.0 provides Linux x86_64 and Arm64 binaries, an Apple Silicon macOS binary and a 64-bit x86 Windows binary, which need neither Git nor Rust. Its integrated setup requires Python 3; on Python 3.10 it leaves an existing Codex `config.toml` unchanged because validating it needs Python 3.11. Building from source also needs Git and a Rust toolchain with Rust 1.89 or newer. The first embedding operation needs internet access to download the configured model. Intel Macs have no prebuilt onnxruntime and need a source build.
+Core v0.6.1 provides Linux x86_64 and Arm64 binaries, an Apple Silicon macOS binary and a 64-bit x86 Windows binary, which need neither Git nor Rust. Its integrated setup requires Python 3; on Python 3.10 it leaves an existing Codex `config.toml` unchanged because validating it needs Python 3.11. Building from source also needs Git and a Rust toolchain with Rust 1.89 or newer. The first embedding operation needs internet access to download the configured model. Intel Macs have no prebuilt onnxruntime and need a source build.
 
 Linux setup requires `systemctl` and `systemd-analyze` from systemd. The latter is used read-only to inspect user or system unit search paths before an upgrade. The optional package under `pi-extension/` lists its own runtime requirements in its package README.
 
@@ -25,13 +25,13 @@ cargo build --release
 
 ### One-command setup
 
-For the v0.6.0 Linux release, download and review the installer before running it:
+For the v0.6.1 Linux release, download and review the installer before running it:
 
 ```bash
 installer="$(mktemp)"
-curl -fsSL https://raw.githubusercontent.com/Blue-B/memnest/v0.6.0/core/scripts/install.sh \
+curl -fsSL https://raw.githubusercontent.com/Blue-B/memnest/v0.6.1/core/scripts/install.sh \
   -o "$installer"
-VERSION=v0.6.0 bash "$installer" --user
+VERSION=v0.6.1 bash "$installer" --user
 ```
 
 From a source checkout, run this from `core/` after building:
@@ -190,7 +190,7 @@ Processing jobs that were queued or running when the service stopped are marked 
 
 When a client supplies `cwd`, memnest derives a non-reversible public workspace ID from the normalized absolute path. That workspace searches its own rows plus `playbook`. `project=all` is still the only implicit-scope bypass. Existing basename collections are included only while the basename belongs to one registered workspace; an ambiguous alias is disabled rather than guessed.
 
-SQLite is authoritative. Every chunk insert, update, replacement, trash move, restore, and hard delete writes an `index_queue` row in the same transaction. Tantivy and HNSW changes clear that row only after both indexes are durable. Pending work, missing files, an old index schema, or a corrupt HNSW sidecar triggers a complete rebuild from all SQLite rows without a row-count cap. Index directories are staged beside the live directory and then renamed. Only one process may own a data directory for writing.
+SQLite is authoritative. Every chunk insert, update, replacement, trash move, restore, and hard delete writes an `index_queue` row in the same transaction. After the text index commits, SQLite atomically records which IDs differ from the HNSW checkpoint and acknowledges their queue generations. On restart these IDs are replayed from SQLite; periodic and graceful-shutdown checkpoints consolidate them. An older binary rebuilds from SQLite if it encounters unapplied checkpoint changes. Pending work, missing files, an old index schema, or a corrupt HNSW sidecar triggers a complete rebuild from all SQLite rows without a row-count cap. Index directories are staged beside the live directory and then renamed. Only one process may own a data directory for writing.
 
 ## Backup and restore
 
@@ -236,7 +236,7 @@ memnest --help
 
 Common options: `--host`, `--port`, `--data-dir`, `--backup-dir`, `--restore-dir`, `--import-jsonl`.
 
-`hook` reads a host's hook payload on stdin and writes the reply on stdout, choosing the shape from the payload unless `--format` pins it. It never blocks a prompt: an unreachable service means no output and exit 0. `watch` is the single automatic capture path for Claude Code, pi, and Codex transcripts. It keeps a byte offset per file in `<data-dir>/watch-state.json`, follows new files from the end unless `--backfill` asks for existing history, and advances only after storage succeeds or an idempotent retry is confirmed. Both talk to the service over HTTP and take `--url`, falling back to `MEMNEST_URL`.
+`hook` reads a host's hook payload on stdin and writes the reply on stdout, choosing the shape from the payload unless `--format` pins it. It never blocks a prompt: an unreachable service means no output and exit 0. `watch` is the single automatic capture path for Claude Code, pi, and Codex transcripts. It stores changed file positions transactionally in `watch-cursors.db`; `watch-state.json` holds liveness and format information. A v1/v2 JSON snapshot is imported on first start. Offline downgrade: stop the watcher, use the **new** binary's `memnest --data-dir DIR watch-export` to write portable JSON to a separate private file, verify success, then replace `DIR/watch-state.json` with that file before starting the old watcher. Keep the database; re-upgrading imports that snapshot. The watcher follows new files from the end unless `--backfill` asks for existing history, and advances only after storage succeeds or an idempotent retry is confirmed. Both talk to the service over HTTP and take `--url`, falling back to `MEMNEST_URL`.
 
 For previously tracked history, use `memnest watch --path /absolute/original/session.jsonl --backfill --once --dry-run` to preview, then remove `--dry-run` to import. This explicit replay ignores but never changes live watch cursors, processes complete history across bounded read batches, and reports new versus skipped chunks. A failed import exits nonzero; retrying the same original source uses existing deduplication and deletion tombstones. Preview counts eligible text, not DB omissions. See [history import](history-import.md) for the validation plan and identity limitations.
 

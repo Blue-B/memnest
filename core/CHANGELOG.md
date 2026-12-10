@@ -4,7 +4,13 @@
 
 All notable changes to the `memnest` Rust engine are recorded here.
 
-## [Unreleased]
+## [0.6.1] - 2026-12-10
+
+### Fixed
+
+- The watcher persists only changed file positions in SQLite and migrates existing cursors on startup. Before downgrading, stop the watcher and export its positions with the new binary's `watch-export` command. See [operations](../docs/operations.md) for the procedure.
+- Replaying duplicate transcripts no longer rewrites the whole vector index. SQLite tracks pending vector changes across restarts, and text index replacements use a single commit.
+- Trash collection rechecks expiry at deletion time so it cannot remove memories restored or re-trashed since the initial scan.
 
 ### Changed
 

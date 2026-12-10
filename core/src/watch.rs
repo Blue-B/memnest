@@ -50,6 +50,8 @@ const HEADER_SCAN_LINES: usize = 200;
 
 const STATE_FILE: &str = "watch-state.json";
 const STATE_VERSION: u32 = 2;
+const ROW_STATE_VERSION: u32 = 3;
+const CURSOR_DB: &str = "watch-cursors.db";
 
 /// One conversation turn worth storing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,7 +104,7 @@ impl Event {
 
 /// Per-file progress. `session_id` and `cwd` are cached because pi records them
 /// once in a header line that a resumed read starts past.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 struct FileState {
     #[serde(default)]
     offset: u64,
@@ -614,11 +616,11 @@ fn load_state(path: &Path) -> Result<WatchState> {
     };
     let mut state: WatchState = serde_json::from_str(&raw)
         .with_context(|| format!("parse watch state {}", path.display()))?;
-    if state.version > STATE_VERSION {
+    if state.version > ROW_STATE_VERSION {
         return Err(anyhow!(
             "unsupported watch state version {} (maximum {})",
             state.version,
-            STATE_VERSION
+            ROW_STATE_VERSION
         ));
     }
     if state.version < STATE_VERSION {
@@ -644,6 +646,82 @@ fn save_state(path: &Path, state: &WatchState) -> Result<()> {
     Ok(())
 }
 
+fn open_existing_cursors(path: &Path, flags: rusqlite::OpenFlags) -> Result<rusqlite::Connection> {
+    let cursor_db = path.with_file_name(CURSOR_DB);
+    anyhow::ensure!(
+        std::fs::symlink_metadata(&cursor_db)?.is_file(),
+        "expected regular cursor database"
+    );
+    Ok(rusqlite::Connection::open_with_flags(cursor_db, flags)?)
+}
+
+fn read_rows(db: &rusqlite::Connection, state: &mut WatchState) -> Result<()> {
+    let mut stmt = db.prepare("SELECT path,state FROM cursors")?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        state.files.insert(
+            row.get(0)?,
+            serde_json::from_str(&row.get::<_, String>(1)?)?,
+        );
+    }
+    Ok(())
+}
+
+// A single portable file in backups; old and new binaries can restore it.
+pub fn export_cursors(dir: &Path) -> Result<Vec<u8>> {
+    let path = dir.join(STATE_FILE);
+    anyhow::ensure!(
+        std::fs::symlink_metadata(&path)?.is_file(),
+        "expected regular watch state"
+    );
+    let mut state = load_state(&path)?;
+    if state.version == ROW_STATE_VERSION {
+        let db = open_existing_cursors(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        read_rows(&db, &mut state)?;
+    }
+    state.version = STATE_VERSION;
+    Ok(serde_json::to_vec(&state)?)
+}
+
+fn write_rows<'a>(
+    db: &mut rusqlite::Connection,
+    entries: impl Iterator<Item = (&'a String, &'a FileState)>,
+    replacing: bool,
+) -> Result<()> {
+    let tx = db.transaction()?;
+    if replacing {
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS cursors(path TEXT PRIMARY KEY, state TEXT NOT NULL) WITHOUT ROWID; DELETE FROM cursors;")?;
+    }
+    {
+        let mut stmt = tx.prepare("INSERT OR REPLACE INTO cursors VALUES (?1,?2)")?;
+        for (key, entry) in entries {
+            stmt.execute(rusqlite::params![key, serde_json::to_string(entry)?])?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+fn save_header(path: &Path, state: &WatchState) -> Result<()> {
+    save_state(
+        path,
+        &WatchState {
+            version: ROW_STATE_VERSION,
+            last_stored_at: state.last_stored_at,
+            interval_secs: state.interval_secs,
+            ..Default::default()
+        },
+    )
+}
+
+fn touch_state(path: &Path) -> Result<()> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)?
+        .set_modified(std::time::SystemTime::now())?;
+    Ok(())
+}
+
 /// One portable status line for `memnest status`. The state heartbeat works
 /// for systemd, launchd, and manually started watchers alike.
 pub fn status_message(state_dir: &Path, now: DateTime<Utc>) -> String {
@@ -655,6 +733,9 @@ pub fn status_message(state_dir: &Path, now: DateTime<Utc>) -> String {
         Ok(state) => state,
         Err(error) => return format!("capture: WARNING unreadable state ({error:#})"),
     };
+    if state.version == ROW_STATE_VERSION && !state_dir.join(CURSOR_DB).is_file() {
+        return "capture: WARNING missing cursor database".to_string();
+    }
     let heartbeat = state.heartbeat_at.or_else(|| {
         std::fs::metadata(&path)
             .and_then(|metadata| metadata.modified())
@@ -768,8 +849,9 @@ async fn sweep(
     roots: &[PathBuf],
     state: &mut WatchState,
     backfill: bool,
-) -> usize {
+) -> (usize, Vec<String>) {
     let mut stored = 0;
+    let mut changed = Vec::new();
     for path in discover(roots) {
         let key = path.to_string_lossy().to_string();
         let known = state.files.contains_key(&key);
@@ -784,8 +866,16 @@ async fn sweep(
                 entry.sidechain = sidechain;
             }
             entry.header_scanned = true;
+            changed.push(path.to_string_lossy().into_owned());
             continue;
         }
+        if known
+            && entry.header_scanned
+            && std::fs::metadata(&path).is_ok_and(|m| m.len() == entry.offset)
+        {
+            continue;
+        }
+        let before = entry.clone();
         match drain_file(client, base_url, &path, entry).await {
             Ok(count) => stored += count,
             Err(e) => {
@@ -794,8 +884,11 @@ async fn sweep(
                 tracing::warn!("watch: paused on {} ({e:#})", path.display());
             }
         }
+        if !known || before != *entry {
+            changed.push(path.to_string_lossy().into_owned());
+        }
     }
-    stored
+    (stored, changed)
 }
 
 /// Explicit one-shot history replay. Never reads or writes the live watch cursor.
@@ -923,9 +1016,42 @@ pub async fn run(
         ));
     }
 
+    let _lock = crate::acquire_watch_lock(state_dir)?;
     crate::secure_data_dir(state_dir)?;
     let state_path = state_dir.join(STATE_FILE);
+    if !state_path.exists() {
+        anyhow::ensure!(
+            !state_dir.join(CURSOR_DB).exists(),
+            "missing watch header; restore cursor state before starting"
+        );
+        save_state(
+            &state_path,
+            &WatchState {
+                version: STATE_VERSION,
+                ..Default::default()
+            },
+        )?;
+    }
     let mut state = load_state(&state_path)?;
+    let migrating = state.version != ROW_STATE_VERSION;
+    let mut db = if migrating {
+        let path = state_dir.join(CURSOR_DB);
+        if path.symlink_metadata().is_ok() {
+            anyhow::ensure!(
+                path.symlink_metadata()?.is_file(),
+                "expected regular cursor database"
+            );
+        }
+        let mut db = rusqlite::Connection::open(path)?;
+        write_rows(&mut db, state.files.iter(), true)?;
+        db
+    } else {
+        // Opening read/write without CREATE recovers a hot rollback journal but
+        // never silently creates a replacement for missing progress.
+        let db = open_existing_cursors(&state_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        read_rows(&db, &mut state)?;
+        db
+    };
 
     let client = reqwest::Client::builder()
         .no_proxy()
@@ -934,6 +1060,7 @@ pub async fn run(
         .build()?;
     let interval_secs = interval_secs.max(1);
     let interval = Duration::from_secs(interval_secs);
+    let new_header = migrating || state.interval_secs != interval_secs;
     state.interval_secs = interval_secs;
 
     tracing::info!(
@@ -946,20 +1073,23 @@ pub async fn run(
         state_path.display()
     );
 
+    if new_header {
+        save_header(&state_path, &state)?;
+    } else {
+        touch_state(&state_path)?;
+    }
     loop {
-        state.heartbeat_at = Some(Utc::now());
-        if let Err(e) = save_state(&state_path, &state) {
-            tracing::warn!("watch: could not save heartbeat ({e:#})");
+        let (stored, changed) = sweep(&client, &base_url, &roots, &mut state, backfill).await;
+        if !changed.is_empty() {
+            // Stop on failure. Restart from committed positions, never from unsaved memory.
+            write_rows(&mut db, changed.iter().map(|k| (k, &state.files[k])), false)?;
         }
-        let stored = sweep(&client, &base_url, &roots, &mut state, backfill).await;
-        let now = Utc::now();
-        state.heartbeat_at = Some(now);
         if stored > 0 {
-            state.last_stored_at = Some(now);
-            tracing::info!("watch: stored {stored} transcript chunk(s)");
-        }
-        if let Err(e) = save_state(&state_path, &state) {
-            tracing::warn!("watch: could not save progress ({e:#})");
+            state.last_stored_at = Some(Utc::now());
+            save_header(&state_path, &state)?;
+            tracing::info!("watch: processed {stored} transcript chunk(s), including duplicates");
+        } else {
+            touch_state(&state_path)?;
         }
         if once {
             return Ok(());
@@ -1227,6 +1357,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn locked_watch_does_not_create_a_restore_target() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let absent = root.path().join("data");
+        let _guard = crate::acquire_watch_lock(&absent)?;
+        let paths = vec![root.path().to_string_lossy().into_owned()];
+        assert!(run(None, &paths, &absent, true, 5, false).await.is_err());
+        assert!(!absent.exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn idle_watch_keeps_cursor_contents_and_refreshes_heartbeat() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let data = root.path().join("state");
+        let file = root.path().join("session.jsonl");
+        std::fs::write(&file, "{}\n")?;
+        let paths = [file.to_string_lossy().into_owned()];
+        let once = || run(None, &paths, &data, true, 5, false);
+        once().await?;
+        let state = data.join(STATE_FILE);
+        let before = std::fs::read(&state)?;
+        let old = std::time::UNIX_EPOCH + Duration::from_secs(1);
+        std::fs::File::options()
+            .write(true)
+            .open(&state)?
+            .set_modified(old)?;
+        once().await?;
+        assert_eq!(std::fs::read(&state)?, before);
+        assert!(std::fs::metadata(&state)?.modified()? > old);
+        assert!(status_message(&data, Utc::now()).contains("capture: active"));
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&file)?
+            .write_all(b"{}\n")?;
+        once().await?;
+        let mut recovered = load_state(&state)?;
+        assert!(recovered.files.is_empty());
+        read_rows(
+            &open_existing_cursors(&state, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?,
+            &mut recovered,
+        )?;
+        assert_eq!(recovered.files[&paths[0]].offset, 6);
+        let portable = root.path().join("export.json");
+        std::fs::write(&portable, export_cursors(&data)?)?;
+        assert_eq!(load_state(&portable)?.files, recovered.files);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn first_seen_partial_line_starts_at_its_last_complete_newline() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("first-partial.jsonl");
@@ -1250,7 +1429,7 @@ mod tests {
                 false,
             )
             .await,
-            0
+            (0, vec![path.to_string_lossy().into_owned()])
         );
         let entry = state
             .files
@@ -1479,7 +1658,7 @@ mod tests {
         assert_eq!(std::fs::read(&state_path).unwrap(), malformed);
 
         let future = json!({
-            "version": STATE_VERSION + 1,
+            "version": ROW_STATE_VERSION + 1,
             "files": {"session": {"offset": 91}}
         })
         .to_string();

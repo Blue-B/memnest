@@ -4,7 +4,7 @@
 
 All notable changes to `pi-memnest` are recorded here.
 
-## [Unreleased]
+## [0.6.1] - 2026-12-10
 
 ### Changed
 

@@ -10,7 +10,7 @@ memnest가 무엇이고 에이전트를 어떻게 연결하는지는 [README](..
 
 ## 필요 환경
 
-코어 v0.6.0은 Linux x86_64와 Arm64, Apple Silicon macOS, 64비트 x86 Windows용 실행 파일을 제공하며 Git과 Rust가 필요 없습니다. 통합 설치에는 Python 3이 필요합니다. Python 3.10에서는 기존 Codex `config.toml`을 바꾸지 않는데, 그 파일을 검사하려면 Python 3.11이 필요하기 때문입니다. 소스로 빌드하려면 Git과 Rust 1.89 이상이 더 필요합니다. 첫 임베딩 작업 때 설정한 모델을 내려받으려면 인터넷이 필요합니다. Intel Mac은 미리 빌드된 onnxruntime이 없어서 소스로 빌드해야 합니다.
+코어 v0.6.1은 Linux x86_64와 Arm64, Apple Silicon macOS, 64비트 x86 Windows용 실행 파일을 제공하며 Git과 Rust가 필요 없습니다. 통합 설치에는 Python 3이 필요합니다. Python 3.10에서는 기존 Codex `config.toml`을 바꾸지 않는데, 그 파일을 검사하려면 Python 3.11이 필요하기 때문입니다. 소스로 빌드하려면 Git과 Rust 1.89 이상이 더 필요합니다. 첫 임베딩 작업 때 설정한 모델을 내려받으려면 인터넷이 필요합니다. Intel Mac은 미리 빌드된 onnxruntime이 없어서 소스로 빌드해야 합니다.
 
 Linux 설치에는 systemd의 `systemctl`과 `systemd-analyze`가 필요합니다. `systemd-analyze`는 업그레이드 전에 사용자 또는 시스템 유닛 검색 경로를 읽기 전용으로 확인하는 데 씁니다. 선택 패키지인 `pi-extension/`의 실행 요구 사항은 그 패키지 README에 있습니다.
 
@@ -25,13 +25,13 @@ cargo build --release
 
 ### 한 번에 설치
 
-v0.6.0 Linux 릴리스라면, 실행하기 전에 설치 스크립트를 내려받아 검토하세요.
+v0.6.1 Linux 릴리스라면, 실행하기 전에 설치 스크립트를 내려받아 검토하세요.
 
 ```bash
 installer="$(mktemp)"
-curl -fsSL https://raw.githubusercontent.com/Blue-B/memnest/v0.6.0/core/scripts/install.sh \
+curl -fsSL https://raw.githubusercontent.com/Blue-B/memnest/v0.6.1/core/scripts/install.sh \
   -o "$installer"
-VERSION=v0.6.0 bash "$installer" --user
+VERSION=v0.6.1 bash "$installer" --user
 ```
 
 소스 체크아웃에서는 빌드한 뒤 `core/`에서 실행합니다.
@@ -190,7 +190,7 @@ curl -s http://127.0.0.1:3111/prune \
 
 클라이언트가 `cwd`를 주면 memnest는 정규화한 절대 경로에서 되돌릴 수 없는 공개 작업공간 ID를 만듭니다. 그 작업공간은 자기 기록과 `playbook`을 검색합니다. 범위를 넘어 찾는 방법은 여전히 `project=all`뿐입니다. 예전 폴더 이름 컬렉션은 그 이름이 등록된 작업공간 하나에만 속할 때만 포함되며, 모호한 별칭은 추측하지 않고 꺼 둡니다.
 
-SQLite가 기준입니다. 모든 조각의 추가, 수정, 대체, 휴지통 이동, 복원, 영구 삭제는 같은 트랜잭션에서 `index_queue` 행을 씁니다. Tantivy와 HNSW 변경은 두 색인이 모두 안전하게 기록된 뒤에만 그 행을 지웁니다. 남은 작업, 없는 파일, 예전 색인 구조, 손상된 HNSW 보조 파일이 있으면 행 수 제한 없이 모든 SQLite 행에서 색인을 처음부터 다시 만듭니다. 색인 폴더는 실제 폴더 옆에서 준비한 뒤 이름을 바꿔 교체합니다. 한 데이터 폴더에는 한 프로세스만 쓸 수 있습니다.
+SQLite가 기준입니다. 모든 조각의 추가, 수정, 대체, 휴지통 이동, 복원, 영구 삭제는 같은 트랜잭션에서 `index_queue` 행을 씁니다. 텍스트 색인을 저장한 뒤 SQLite 트랜잭션 하나로 벡터 색인 파일과 달라진 ID를 남기고 처리한 세대의 대기 행을 지웁니다. 재시작하면 이 ID를 SQLite에서 다시 읽습니다. 변경을 모아서 또는 정상 종료할 때 벡터 색인 파일을 갱신합니다. 구버전은 파일에 아직 반영되지 않은 변경이 있으면 SQLite에서 다시 만듭니다. 남은 작업, 없는 파일, 예전 색인 구조, 손상된 HNSW 보조 파일이 있으면 행 수 제한 없이 모든 SQLite 행에서 색인을 처음부터 다시 만듭니다. 색인 폴더는 실제 폴더 옆에서 준비한 뒤 이름을 바꿔 교체합니다. 한 데이터 폴더에는 한 프로세스만 쓸 수 있습니다.
 
 ## 백업과 복원
 
@@ -236,7 +236,7 @@ memnest --help
 
 자주 쓰는 옵션: `--host`, `--port`, `--data-dir`, `--backup-dir`, `--restore-dir`, `--import-jsonl`.
 
-`hook`은 호스트의 훅 내용을 표준 입력으로 읽고 답을 표준 출력으로 씁니다. `--format`으로 고정하지 않으면 입력 내용을 보고 형태를 고릅니다. 프롬프트를 막지 않습니다. 서비스에 닿지 않으면 아무것도 출력하지 않고 0으로 끝납니다. `watch`는 Claude Code, pi, Codex 대화 기록의 유일한 자동 수집 경로입니다. 파일마다 바이트 위치를 `<data-dir>/watch-state.json`에 두고, `--backfill`로 기존 기록을 요청하지 않으면 새 파일은 끝에서부터 따라가며, 저장이 성공하거나 중복 없는 재시도가 확인된 뒤에만 위치를 옮깁니다. 둘 다 HTTP로 서비스와 통신하며 `--url`을 받고, 없으면 `MEMNEST_URL`을 씁니다.
+`hook`은 호스트의 훅 내용을 표준 입력으로 읽고 답을 표준 출력으로 씁니다. `--format`으로 고정하지 않으면 입력 내용을 보고 형태를 고릅니다. 프롬프트를 막지 않습니다. 서비스에 닿지 않으면 아무것도 출력하지 않고 0으로 끝납니다. `watch`는 Claude Code, pi, Codex 대화 기록의 유일한 자동 수집 경로입니다. 바뀐 파일의 위치만 `watch-cursors.db`에 함께 저장하고 `watch-state.json`에는 실행 상태와 형식을 남깁니다. 첫 실행 때 v1/v2 JSON 위치를 가져옵니다. 구버전으로 돌아갈 때는 감시기를 멈추고 **새 실행 파일**의 `memnest --data-dir DIR watch-export` 출력을 별도의 비공개 임시 파일로 저장한 뒤 명령 성공을 확인하고 `DIR/watch-state.json`만 그 파일로 교체한 다음 구버전 감시기를 시작하세요. 위치 DB는 지우지 않습니다. 다시 업그레이드할 때 JSON 위치를 가져옵니다. 감시기는 `--backfill`로 기존 기록을 요청하지 않으면 새 파일은 끝에서부터 따라가며, 저장이 성공하거나 중복 없는 재시도가 확인된 뒤에만 위치를 옮깁니다. 둘 다 HTTP로 서비스와 통신하며 `--url`을 받고, 없으면 `MEMNEST_URL`을 씁니다.
 
 이미 추적한 과거 기록은 `memnest watch --path /absolute/original/session.jsonl --backfill --once --dry-run`으로 미리 보고, `--dry-run`을 빼서 가져오세요. 이 명시적 재생은 실행 중인 수집 위치를 무시하되 바꾸지 않고, 정해진 크기로 나눠 전체 기록을 처리하며, 새 조각과 건너뛴 조각을 따로 보고합니다. 가져오기에 실패하면 0이 아닌 코드로 끝나고, 같은 원본으로 다시 시도하면 기존 중복 제거와 삭제 표시가 적용됩니다. 미리 보기는 대상 텍스트를 셀 뿐, DB에 빠진 것을 세지 않습니다. 검증 계획과 식별 한계는 [과거 기록 가져오기](history-import.ko.md)를 보세요.
 

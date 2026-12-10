@@ -91,7 +91,7 @@ impl VectorIndex {
 
     pub fn add(&mut self, id: &str, vector: &[f32]) -> Result<()> {
         if vector.is_empty() {
-            return Ok(());
+            return self.remove(id);
         }
         if self.ids.is_empty() {
             self.dim = vector.len();
@@ -307,7 +307,16 @@ impl TextIndex {
     }
 
     pub fn add_many_with_project(&mut self, docs: &[(String, String, String)]) -> Result<()> {
-        if docs.is_empty() {
+        let ids = docs.iter().map(|(id, _, _)| id.clone()).collect::<Vec<_>>();
+        self.replace_many(&ids, docs)
+    }
+
+    pub fn replace_many(
+        &mut self,
+        ids: &[String],
+        docs: &[(String, String, String)],
+    ) -> Result<()> {
+        if ids.is_empty() && docs.is_empty() {
             return Ok(());
         }
         self.ensure_writer()?;
@@ -315,8 +324,10 @@ impl TextIndex {
         let mut w = writer
             .lock()
             .map_err(|_| anyhow::anyhow!("writer lock poisoned"))?;
-        for (id, project, text) in docs {
+        for id in ids {
             w.delete_term(Term::from_field_text(self.id_field, id));
+        }
+        for (id, project, text) in docs {
             w.add_document(doc!(
                 self.id_field => id.as_str(),
                 self.project_field => project.as_str(),
@@ -388,24 +399,6 @@ impl TextIndex {
             }
         }
         Ok(results)
-    }
-
-    pub fn remove_many(&mut self, ids: &[String]) -> Result<()> {
-        if ids.is_empty() {
-            return Ok(());
-        }
-        self.ensure_writer()?;
-        let writer = self.writer.as_ref().unwrap();
-        let mut w = writer
-            .lock()
-            .map_err(|_| anyhow::anyhow!("writer lock poisoned"))?;
-        for id in ids {
-            w.delete_term(Term::from_field_text(self.id_field, id));
-        }
-        w.commit()?;
-        drop(w);
-        self.reader.reload()?;
-        Ok(())
     }
 
     pub fn commit(&mut self) -> Result<()> {

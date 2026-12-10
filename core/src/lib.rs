@@ -45,6 +45,7 @@ pub struct MemorySystem {
 impl MemorySystem {
     pub async fn new(config: config::Config) -> Result<Self> {
         let access = Arc::new(access::AccessControl::load()?);
+        let writer_lock = acquire_writer_lock(&config.data_dir)?;
         secure_data_dir(&config.data_dir)?;
         #[cfg(unix)]
         if access.enabled() {
@@ -54,7 +55,6 @@ impl MemorySystem {
                 "access policy requires an owner-only data directory (mode 0700)"
             );
         }
-        let writer_lock = acquire_writer_lock(&config.data_dir)?;
         // Always derive an encryption key: env var takes precedence, otherwise
         // a per-install random key is created under data_dir/master.key (0600).
         // This means PAT/API key storage works out of the box.
@@ -117,6 +117,7 @@ impl MemorySystem {
                     chunk
                         .embedding
                         .as_ref()
+                        .filter(|embedding| !embedding.is_empty())
                         .map(|embedding| (chunk.id.clone(), embedding.clone()))
                 })
                 .collect();
@@ -128,6 +129,19 @@ impl MemorySystem {
                 .collect();
             index::TextIndex::rebuild_atomic(&config.data_dir, &text_docs)?;
             db_guard.complete_index_rebuild()?;
+        } else {
+            let db = db.read().await;
+            for id in db.vector_delta_ids()? {
+                if let Some(chunk) = db.get_chunk(&id)?
+                    && chunk.id == id
+                    && !models::is_internal_project(&chunk.project)
+                    && let Some(embedding) = chunk.embedding
+                {
+                    vector.add(&id, &embedding)?;
+                } else {
+                    vector.remove(&id)?;
+                }
+            }
         }
         let vector_index = Arc::new(RwLock::new(vector));
         let text_index = Arc::new(RwLock::new(None));
@@ -150,9 +164,17 @@ impl MemorySystem {
     }
 
     pub async fn save(&self) -> Result<()> {
-        let vector = self.vector_index.write().await;
-        vector.save()?;
+        let _sync = self.index_sync.lock().await;
+        if !self.db.read().await.vector_delta_ids()?.is_empty() {
+            self.checkpoint_vectors().await?;
+        }
         Ok(())
+    }
+
+    // Caller holds index_sync; never clear newer, unprocessed queue entries.
+    async fn checkpoint_vectors(&self) -> Result<()> {
+        self.vector_index.read().await.save()?;
+        self.db.read().await.finish_vector_checkpoint()
     }
 
     pub async fn sync_pending_indexes(&self) -> Result<()> {
@@ -179,7 +201,6 @@ impl MemorySystem {
             .into_iter()
             .map(|(id, _, generation)| (id, generation))
             .collect();
-        self.remove_text_docs(&ids).await?;
         let text_docs: Vec<(String, String, String)> = upserts
             .iter()
             .map(|chunk| {
@@ -190,20 +211,28 @@ impl MemorySystem {
                 )
             })
             .collect();
-        self.add_text_docs(&text_docs).await?;
+        {
+            let mut guard = self.text_index.write().await;
+            ensure_text_index(&mut guard, &self.config.data_dir)?.replace_many(&ids, &text_docs)?;
+        }
         {
             let mut vector = self.vector_index.write().await;
+            let mut updates: std::collections::HashMap<_, _> = upserts
+                .iter()
+                .filter_map(|chunk| Some((chunk.id.as_str(), chunk.embedding.as_deref()?)))
+                .collect();
             for id in &ids {
-                vector.remove(id)?;
-            }
-            for chunk in &upserts {
-                if let Some(embedding) = &chunk.embedding {
-                    vector.add(&chunk.id, embedding)?;
+                if let Some(embedding) = updates.remove(id.as_str()) {
+                    vector.add(id, embedding)?;
+                } else {
+                    vector.remove(id)?;
                 }
             }
-            vector.save()?;
         }
         self.db.read().await.complete_index_ops(&completed)?;
+        if self.db.read().await.vector_delta_ids()?.len() >= 128 {
+            self.checkpoint_vectors().await?;
+        }
         Ok(())
     }
 
@@ -229,18 +258,6 @@ impl MemorySystem {
         let text = ensure_text_index(&mut guard, &self.config.data_dir)?;
         text.add_with_project(id, project, text_body)
     }
-
-    pub async fn add_text_docs(&self, docs: &[(String, String, String)]) -> Result<()> {
-        let mut guard = self.text_index.write().await;
-        let text = ensure_text_index(&mut guard, &self.config.data_dir)?;
-        text.add_many_with_project(docs)
-    }
-
-    pub async fn remove_text_docs(&self, ids: &[String]) -> Result<()> {
-        let mut guard = self.text_index.write().await;
-        let text = ensure_text_index(&mut guard, &self.config.data_dir)?;
-        text.remove_many(ids)
-    }
 }
 
 /// Creates the data directory and makes it owner-only. Runs on every start, so a
@@ -263,6 +280,35 @@ pub fn secure_data_dir(data_dir: &Path) -> Result<()> {
 }
 
 pub fn acquire_writer_lock(data_dir: &Path) -> Result<std::fs::File> {
+    acquire_data_lock(data_dir, "writer")
+}
+
+pub fn acquire_watch_lock(data_dir: &Path) -> Result<std::fs::File> {
+    acquire_data_lock(data_dir, "watch")
+}
+
+fn acquire_data_lock(data_dir: &Path, role: &str) -> Result<std::fs::File> {
+    // A watcher using a symlink and a restore using the real path share a lock.
+    // Do not follow a dangling alias into a different lock during a restore.
+    let normalized: std::path::PathBuf = data_dir.components().collect();
+    let data_dir = normalized.as_path();
+    let canonical;
+    let data_dir = match data_dir.symlink_metadata() {
+        Ok(_) => {
+            canonical = data_dir.canonicalize()?;
+            canonical.as_path()
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            anyhow::ensure!(
+                !data_dir
+                    .components()
+                    .any(|c| c == std::path::Component::ParentDir),
+                "use a path without '..' for a missing data directory"
+            );
+            data_dir
+        }
+        Err(e) => return Err(e.into()),
+    };
     let parent = data_dir
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
@@ -273,7 +319,7 @@ pub fn acquire_writer_lock(data_dir: &Path) -> Result<std::fs::File> {
         .file_name()
         .and_then(|value| value.to_str())
         .unwrap_or("memnest");
-    let lock_path = parent.join(format!(".{name}.writer.lock"));
+    let lock_path = parent.join(format!(".{name}.{role}.lock"));
     let lock = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -281,7 +327,7 @@ pub fn acquire_writer_lock(data_dir: &Path) -> Result<std::fs::File> {
         .write(true)
         .open(lock_path)?;
     lock.try_lock_exclusive()
-        .with_context(|| format!("another memnest writer already owns {}", data_dir.display()))?;
+        .with_context(|| format!("another memnest {role} already owns {}", data_dir.display()))?;
     Ok(lock)
 }
 
@@ -315,6 +361,23 @@ mod tests {
         assert_eq!(mode & 0o777, 0o700);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn alias_and_real_directory_share_watch_lock() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let real = root.path().join("data");
+        let alias = root.path().join("alias");
+        std::fs::create_dir(&real)?;
+        std::os::unix::fs::symlink(&real, &alias)?;
+        let _guard = acquire_watch_lock(&alias)?;
+        assert!(acquire_watch_lock(&real).is_err());
+        std::fs::rename(&real, root.path().join("old"))?;
+        assert!(acquire_watch_lock(&alias.join("")).is_err());
+        assert!(acquire_watch_lock(&real.join("sub/..")).is_err());
+        assert!(!real.exists());
+        Ok(())
+    }
+
     #[test]
     fn data_directory_has_one_writer() {
         let temp = tempfile::tempdir().unwrap();
@@ -323,6 +386,62 @@ mod tests {
         assert!(error.to_string().contains("already owns"));
         drop(first);
         acquire_writer_lock(temp.path()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn restart_replays_vector_updates_and_deletes_without_rewriting_checkpoint() -> Result<()>
+    {
+        let temp = tempfile::tempdir()?;
+        let cfg = config::Config {
+            data_dir: temp.path().to_owned(),
+            ..Default::default()
+        };
+        let sys = MemorySystem::new(cfg.clone()).await?;
+        let mut chunk = MemoryChunk {
+            id: "old".into(),
+            project: "product".into(),
+            document: "needle".into(),
+            embedding: Some(vec![1.0, 0.0]),
+            metadata: Metadata::default(),
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        };
+        sys.db.write().await.insert_chunk(&chunk)?;
+        sys.sync_pending_indexes().await?;
+        sys.save().await?;
+        let snap = temp.path().join("vectors/index.hnsw");
+        let before = std::fs::read(&snap)?;
+        chunk.embedding = Some(vec![]);
+        sys.db.write().await.insert_chunk(&chunk)?;
+        sys.sync_pending_indexes().await?;
+        assert!(!sys.vector_index.read().await.contains("old"));
+        sys.db.write().await.delete_chunk("old")?;
+        chunk.id = "new".into();
+        chunk.embedding = Some(vec![0.0, 1.0]);
+        sys.db.write().await.insert_chunk(&chunk)?;
+        sys.sync_pending_indexes().await?;
+        assert_eq!(std::fs::read(&snap)?, before);
+        drop(sys); // No graceful-shutdown checkpoint
+        let sys = MemorySystem::new(cfg.clone()).await?;
+        assert_eq!(
+            sys.vector_index.read().await.search(&[0.0, 1.0], 3)?[0].0,
+            "new"
+        );
+        assert!(!sys.vector_index.read().await.contains("old"));
+        assert_eq!(sys.text_search("needle", 3).await?[0].0, "new");
+        sys.save().await?;
+        assert!(sys.db.read().await.vector_delta_ids()?.is_empty());
+        drop(sys);
+        assert_eq!(
+            MemorySystem::new(cfg)
+                .await?
+                .vector_index
+                .read()
+                .await
+                .len(),
+            1
+        );
+        Ok(())
     }
 
     #[tokio::test]

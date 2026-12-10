@@ -11,7 +11,7 @@
 Node.js 20 이상, pi, memnest 서비스(보통 `http://127.0.0.1:3111`)가 필요합니다.
 
 ```bash
-pi install npm:pi-memnest@0.6.0
+pi install npm:pi-memnest@0.6.1
 ```
 
 로컬 경로나 다른 버전으로 Memnest가 이미 등록돼 있다면, 도구가 겹치지 않게 그 항목을 먼저 지우세요. 고정한 버전은 `pi update --extensions`로 바뀌지 않습니다.
