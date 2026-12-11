@@ -7,7 +7,7 @@ A task card is a short handoff note for one piece of work that spans sessions or
 | Client | Connection | Differences |
 | --- | --- | --- |
 | pi | The pi extension, on by default | The open card is pinned into the system prompt on every run. |
-| Claude Code, Codex | `memnest hook --no-recall` on `SessionStart` and `UserPromptSubmit`, plus the MCP `task_card` tool. Setup installs both. | The card arrives as a tool result, which compaction does summarize. The `SessionStart` hook with source `compact` brings back the rule, the user's latest words, and an instruction to reopen the card. Codex shows about 2,500 tokens of one hook output, so this reload is capped at 6,000 characters. |
+| Claude Code, Codex | `memnest hook` on `SessionStart` and `UserPromptSubmit`, plus the MCP `task_card` tool. Setup installs both. | The card arrives as a tool result, which compaction does summarize. The `SessionStart` hook with source `compact` brings back the rule, the user's latest words, and an instruction to reopen the card. Codex shows about 2,500 tokens of one hook output, so this reload is capped at 6,000 characters. |
 | Other MCP clients | The MCP `task_card` tool | Save, list, open, and finish only. Without a hook, user messages are not recorded and nothing is reloaded after compaction. |
 
 The hook and the MCP tool reach the core on separate channels. On the first prompt the hook gives the model its session id, and the model passes it back as `task_card session=...`, which tells the core which card the session has open. Open cards are kept in core memory; after a core restart the next prompt lists cards again.

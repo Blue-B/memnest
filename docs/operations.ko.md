@@ -10,7 +10,7 @@ memnest가 무엇이고 에이전트를 어떻게 연결하는지는 [README](..
 
 ## 필요 환경
 
-코어 v0.6.2은 Linux x86_64와 Arm64, Apple Silicon macOS, 64비트 x86 Windows용 실행 파일을 제공하며 Git과 Rust가 필요 없습니다. 통합 설치에는 Python 3이 필요합니다. Python 3.10에서는 기존 Codex `config.toml`을 바꾸지 않는데, 그 파일을 검사하려면 Python 3.11이 필요하기 때문입니다. 소스로 빌드하려면 Git과 Rust 1.89 이상이 더 필요합니다. 첫 임베딩 작업 때 설정한 모델을 내려받으려면 인터넷이 필요합니다. Intel Mac은 미리 빌드된 onnxruntime이 없어서 소스로 빌드해야 합니다.
+코어 v0.7.0은 Linux x86_64와 Arm64, Apple Silicon macOS, 64비트 x86 Windows용 실행 파일을 제공하며 Git과 Rust가 필요 없습니다. 통합 설치에는 Python 3이 필요합니다. Python 3.10에서는 기존 Codex `config.toml`을 바꾸지 않는데, 그 파일을 검사하려면 Python 3.11이 필요하기 때문입니다. 소스로 빌드하려면 Git과 Rust 1.89 이상이 더 필요합니다. 첫 임베딩 작업 때 설정한 모델을 내려받으려면 인터넷이 필요합니다. Intel Mac은 미리 빌드된 onnxruntime이 없어서 소스로 빌드해야 합니다.
 
 Linux 설치에는 systemd의 `systemctl`과 `systemd-analyze`가 필요합니다. `systemd-analyze`는 업그레이드 전에 사용자 또는 시스템 유닛 검색 경로를 읽기 전용으로 확인하는 데 씁니다. 선택 패키지인 `pi-extension/`의 실행 요구 사항은 그 패키지 README에 있습니다.
 
@@ -25,13 +25,13 @@ cargo build --release
 
 ### 한 번에 설치
 
-v0.6.2 Linux 릴리스라면, 실행하기 전에 설치 스크립트를 내려받아 검토하세요.
+v0.7.0 Linux 릴리스라면, 실행하기 전에 설치 스크립트를 내려받아 검토하세요.
 
 ```bash
 installer="$(mktemp)"
-curl -fsSL https://raw.githubusercontent.com/Blue-B/memnest/v0.6.2/core/scripts/install.sh \
+curl -fsSL https://raw.githubusercontent.com/Blue-B/memnest/v0.7.0/core/scripts/install.sh \
   -o "$installer"
-VERSION=v0.6.2 bash "$installer" --user
+VERSION=v0.7.0 bash "$installer" --user
 ```
 
 소스 체크아웃에서는 빌드한 뒤 `core/`에서 실행합니다.
@@ -40,11 +40,11 @@ VERSION=v0.6.2 bash "$installer" --user
 scripts/setup.sh --user --bin target/release/memnest
 ```
 
-다운로더는 예전 v0.2.1 압축 파일 구조도 알아보지만, 기존 서비스 위에 그 예전 설치기를 돌리거나 `--autocontext`와 함께 돌리는 것은 거부합니다.
+다운로더는 예전 v0.2.1 압축 파일 구조도 알아보지만, 기존 서비스 위에 그 예전 설치기를 돌리거나 `--autocontext`(예전 릴리스만 받는 옵션)와 함께 돌리는 것은 거부합니다.
 
-사용자 모드 설치는 서버와 대화 수집기를 설치하고 시작합니다. Claude Code, Codex, Cursor, pi를 찾아서 지원하는 MCP 항목을 합쳐 넣습니다. [작업 카드](task-cards.ko.md) 훅도 추가합니다. `~/.claude/settings.json`과 `~/.codex/hooks.json`의 `SessionStart`와 `UserPromptSubmit`에 `memnest hook --no-recall`을 넣고, Codex가 `task_card`를 승인 질문 없이 부를 수 있게 합니다. Codex는 새 훅을 신뢰한 뒤에만 실행하므로, Codex를 열고 `/hooks`를 한 번 실행하세요. 자동 회상은 기본으로 설치하지 않습니다. 켜려면 `setup.sh`나 `install.sh`에 `--autocontext`를 붙이세요. 이 옵션은 Memnest가 넣은 `UserPromptSubmit` 항목만 회상 형태로 바꿉니다. 이미 있는 Memnest 클라이언트 항목은 바꾸지 않습니다. 바뀌는 클라이언트 파일은 모두 먼저 개인용 시각 폴더에 바이트 그대로 복사합니다. 그 폴더에 목록(manifest)과 자체 복원 스크립트가 있어서, 서비스를 제거해도 되돌리기 도구는 남습니다. 새로 만든 파일에는 `ABSENT` 표시를 남깁니다. 설치는 고유한 임시 기억을 저장하고, 검색하고, 휴지통에 넣는 것으로 끝납니다. 이 첫 왕복 때 임베딩 모델을 내려받을 수 있습니다.
+사용자 모드 설치는 서버와 대화 수집기를 설치하고 시작합니다. Claude Code, Codex, Cursor, pi를 찾아서 지원하는 MCP 항목을 합쳐 넣습니다. [작업 카드](task-cards.ko.md) 훅도 추가합니다. `~/.claude/settings.json`과 `~/.codex/hooks.json`의 `SessionStart`와 `UserPromptSubmit`에 `memnest hook`을 넣고, Codex가 `task_card`를 승인 질문 없이 부를 수 있게 합니다. Codex는 새 훅을 신뢰한 뒤에만 실행하므로, Codex를 열고 `/hooks`를 한 번 실행하세요. 이미 있는 Memnest 클라이언트 항목은 바꾸지 않습니다. 바뀌는 클라이언트 파일은 모두 먼저 개인용 시각 폴더에 바이트 그대로 복사합니다. 그 폴더에 목록(manifest)과 자체 복원 스크립트가 있어서, 서비스를 제거해도 되돌리기 도구는 남습니다. 새로 만든 파일에는 `ABSENT` 표시를 남깁니다. 설치는 고유한 임시 기억을 저장하고, 검색하고, 휴지통에 넣는 것으로 끝납니다. 이 첫 왕복 때 임베딩 모델을 내려받을 수 있습니다.
 
-이미 설치했다면 `python3 ~/.local/share/memnest/scripts/setup-clients.py`로 작업 카드 훅을 추가하고, `--autocontext`를 붙이면 회상까지 켭니다. 서비스를 다시 설치할 필요는 없습니다. 기존 프롬프트 훅은 업그레이드 때 조용히 꺼지지 않고 그대로 남습니다. 더는 원하지 않으면 클라이언트의 `UserPromptSubmit` 설정에서 Memnest 명령만 지우세요. pi의 별도 기본 꺼짐 정책은 `MEMNEST_AUTOCONTEXT_MODE`로 정하고 `/memnest`가 보여 줍니다. 명시적 도구와 `memnest watch`는 어느 회상 훅에도 의존하지 않습니다.
+이미 설치했다면 `python3 ~/.local/share/memnest/scripts/setup-clients.py`로 작업 카드 훅을 추가합니다. 서비스를 다시 설치할 필요는 없습니다. 자동 기억 회상은 0.7.0에서 없앴습니다. 훅은 이제 작업 카드만 답하고, `--no-recall`과 `--autocontext`는 받되 무시하며, pi의 `MEMNEST_AUTOCONTEXT_*` 설정은 더 이상 아무 일도 하지 않습니다. 기존 훅 항목은 고치지 않아도 그대로 동작합니다.
 
 설치는 시각 폴더를 쓰는 정확한 복원 명령을 출력합니다. 복원은 먼저 모든 클라이언트 파일의 설치 직후 SHA-256을 확인하고, 그 뒤 사용자나 클라이언트가 바꾼 내용은 덮어쓰지 않습니다. 충돌한 파일을 검토한 뒤에만 `--force-restore`를 쓰세요. 이 옵션은 그 변경을 설치 전 사본으로 일부러 덮어씁니다.
 
@@ -115,10 +115,10 @@ irm https://raw.githubusercontent.com/Blue-B/memnest/main/core/scripts/install.p
 - `Memnest Watch`는 `%USERPROFILE%\.claude\projects`, `%USERPROFILE%\.pi\agent\sessions`, `%USERPROFILE%\.codex\sessions`를 따라갑니다. 다른 폴더를 따라가게 하려면 `-WatchPath`를 넘깁니다.
 - `PATH`에 Python 3이 있으면 찾은 Claude Code, Codex, Cursor 설정을 Linux와 똑같이 병합하고, 같은 백업과 복구 명령을 제공합니다. Python이 없으면 직접 추가할 MCP 주소와 훅 명령을 출력합니다.
 
-옵션을 넘기려면 내려받은 스크립트를 블록으로 실행합니다. `-Port`, `-InstallDir`, `-DataDir`, `-TaskName`, `-WatchPath`, `-Autocontext`, `-NoClients`, `-NoVerify`, `-NoPath`는 `install-windows.ps1`로 전달되고, `$env:MEMNEST_VERSION`으로 릴리스 태그를 고릅니다.
+옵션을 넘기려면 내려받은 스크립트를 블록으로 실행합니다. `-Port`, `-InstallDir`, `-DataDir`, `-TaskName`, `-WatchPath`, `-NoClients`, `-NoVerify`, `-NoPath`는 `install-windows.ps1`로 전달되고, `$env:MEMNEST_VERSION`으로 릴리스 태그를 고릅니다.
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Blue-B/memnest/main/core/scripts/install.ps1))) -Port 3222 -Autocontext
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Blue-B/memnest/main/core/scripts/install.ps1))) -Port 3222 -NoPath
 ```
 
 소스에서 설치하려면 `core`를 빌드한 뒤 `.\core\scripts\install-windows.ps1 -BinPath .\core\target\release\memnest.exe`를 실행합니다. `preflight-windows.ps1`은 아무것도 바꾸지 않고 필요한 조건만 확인합니다.
@@ -226,8 +226,7 @@ Unix에서는 프로세스가 시작할 때마다 umask를 077로 두고 데이�
 memnest status                                   # 서비스 상태와 주소
 memnest --data-dir ~/.memnest                    # HTTP API와 POST /mcp의 MCP
 memnest --mcp --data-dir ~/.memnest              # stdio MCP 서버
-memnest hook                                     # 호스트 프롬프트 훅에 작업 카드와 맥락 묶음으로 응답
-memnest hook --no-recall                         # 작업 카드만
+memnest hook                                     # 호스트 프롬프트 훅에 작업 카드로 응답
 memnest watch                                    # 세션 대화 기록을 따라가며 새 대화 저장
 memnest --doctor --data-dir ~/.memnest           # 환경과 저장소 점검
 memnest --warmup-embedding --data-dir ~/.memnest # 처음 쓰기 전에 모델 미리 받기
@@ -250,6 +249,7 @@ memnest --help
 | `MEMNEST_TOKEN` | 로컬이 아닌 주소에 바인드할 때 필수. 클라이언트는 `Authorization: Bearer <token>`을 보냄. `memnest hook`, `memnest watch`, pi 확장은 루프백이나 `https` 주소로만 보냄 |
 | `MEMNEST_EMBED_MODEL` | 임베딩 모델. 기본값 `intfloat/multilingual-e5-base` |
 | `MEMNEST_EMBED_DIM` | 임베딩 차원. 기본값 768 |
+| `MEMNEST_EMBED_IDLE_UNLOAD_SECS` | 임베딩 요청이 이 시간(초) 동안 없으면 모델을 메모리에서 내림. 기본값 900. 다음 요청 때 몇 초 걸려 다시 올림. `0`이면 계속 올려 둠 |
 | `MEMNEST_TTL_AUTOLOG_DAYS` | 예전 AutoLog 보존 기간. 기본값 30. 대화 이벤트는 영구 보존 |
 | `MEMNEST_ARCHIVE` | `0`이면 영구 삭제 전에 보관 JSONL을 쓰지 않음 |
 | `MEMNEST_EXPOSE_SECRET_TOOLS` | `1`이면 MCP와 pi 확장에 금고 도구 4개를 공개. 기본은 숨김 |
@@ -303,10 +303,10 @@ python3 scripts/test-status-diagnostic.py
 python3 scripts/evaluate-coding-memory.py --output /tmp/memnest-evaluation.json
 ```
 
-평가에는 이미 채워진 `core/target/test-model-cache`가 필요합니다. 캐시가 없으면 거부하고 모델 다운로드를 막습니다. 현재 고정 자료는 기록 16개와 직접 쓴 질문 48개이며, 그중 26개는 묻는 사실이 없는 질문입니다. 새 임시 DB, 임의 루프백 주소, 일회용 토큰을 만들고, 쓰기 전에 서비스 정체를 확인하고, 고정 자료를 저장하고 검색한 뒤, 자기 데이터와 자식 프로세스만 지웁니다. JSON 결과와 옆의 `.daemon.log`는 출력 경로에 남습니다. 실제 설치는 건드리지 않습니다. 실제로 보관할 사용자 데이터는 설정한 서비스 데이터 폴더에 있어야 하며, 이 임시 데모에 두면 안 됩니다. 설치의 별도 임시 왕복은 설정한 서비스에 *실제로* 쓴 뒤 그 확인용 기억을 휴지통에 넣습니다. 자동 회상은 직접 켜야 하며, 평가는 수집이나 회상을 설치하지 않습니다.
+평가에는 이미 채워진 `core/target/test-model-cache`가 필요합니다. 캐시가 없으면 거부하고 모델 다운로드를 막습니다. 현재 고정 자료는 기록 16개와 직접 쓴 질문 48개이며, 그중 26개는 묻는 사실이 없는 질문입니다. 새 임시 DB, 임의 루프백 주소, 일회용 토큰을 만들고, 쓰기 전에 서비스 정체를 확인하고, 고정 자료를 저장하고 검색한 뒤, 자기 데이터와 자식 프로세스만 지웁니다. JSON 결과와 옆의 `.daemon.log`는 출력 경로에 남습니다. 실제 설치는 건드리지 않습니다. 실제로 보관할 사용자 데이터는 설정한 서비스 데이터 폴더에 있어야 하며, 이 임시 데모에 두면 안 됩니다. 설치의 별도 임시 왕복은 설정한 서비스에 *실제로* 쓴 뒤 그 확인용 기억을 휴지통에 넣습니다. 평가는 수집을 설치하지 않습니다.
 
 고정 자료와 측정된 한계는 [제품 계획](product-upgrade-plan.ko.md)을 보세요.
 
 진단 종료 코드는 기계가 읽을 수 있습니다. 두 약속이 맞으면 **0**, 진단 실패면 **1**입니다. 실패 종류는 지금은 숫자 코드나 JSON이 아니라 사람이 읽는 고정 문구로 나옵니다. HTTP 응답 문자열(`version`, 오류, 도구 설명 포함)은 그대로 출력하지 않습니다. 자격 증명, 서버 로컬 경로, 터미널 제어 문자가 들어 있을 수 있기 때문입니다. 명시적으로 요청한 주소는 출력하지만, 로컬 `--data-dir`과 원격 상태의 `data_dir`은 출력하지 않습니다. CLI 버전과 로컬 수집 보고는 일반 `status`를 쓰세요. 저장된 평가 JSON은 측정한 증거를 다시 쓰지 않으려고, 보안 강화 전의 원래 진단 기록을 그대로 둡니다.
 
-검색 점수는 여러 요소를 합친 순위 점수이며 **관련성 확률이 아닙니다**. 고정 자료의 "정답 없음 → 빈 결과" 비율은 직접 검색을 잰 것이고, 자동 맥락 주입이 참는지를 잰 것이 아닙니다. 선택 기능인 pi 회상에는 범위, 종류, 점수 관문이 따로 있고 기본으로 꺼져 있으며, 이 평가는 그 관문이 얼마나 자주 주입하거나 참는지 증명하지 않습니다.
+검색 점수는 여러 요소를 합친 순위 점수이며 **관련성 확률이 아닙니다**. 고정 자료의 "정답 없음 → 빈 결과" 비율은 직접 검색을 잰 것이고, 자동 맥락 주입이 참는지를 잰 것이 아닙니다.

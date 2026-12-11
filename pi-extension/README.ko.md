@@ -11,12 +11,12 @@
 Node.js 20 이상, pi, memnest 서비스(보통 `http://127.0.0.1:3111`)가 필요합니다.
 
 ```bash
-pi install npm:pi-memnest@0.6.2
+pi install npm:pi-memnest@0.7.0
 ```
 
 로컬 경로나 다른 버전으로 Memnest가 이미 등록돼 있다면, 도구가 겹치지 않게 그 항목을 먼저 지우세요. 고정한 버전은 `pi update --extensions`로 바뀌지 않습니다.
 
-다른 주소를 쓰면 `MEMNEST_URL`을, 코어가 토큰을 요구하면 `MEMNEST_TOKEN`을 설정합니다. 연결은 `/memnest`로 확인합니다. 서비스 상태, 기억 개수, 데이터 폴더, 자동 회상 여부, 진행 중인 작업 카드, 이 세션이 기록 중인 카드를 보여 줍니다.
+다른 주소를 쓰면 `MEMNEST_URL`을, 코어가 토큰을 요구하면 `MEMNEST_TOKEN`을 설정합니다. 연결은 `/memnest`로 확인합니다. 서비스 상태, 기억 개수, 데이터 폴더, 진행 중인 작업 카드, 이 세션이 기록 중인 카드를 보여 줍니다.
 
 ## 도구
 
@@ -66,23 +66,6 @@ pi 터미널 화면에서 모델 없이 실행되고, 보여 주는 내용은 �
 뒤의 두 명령은 `POST /recent`와 `POST /reviewed`가 있는 코어(0.6.0 이상)가 필요합니다. 예전 코어에서는 "코어가 너무 오래됐다"는 한 줄을 보여 줍니다.
 
 화면이 없는 실행(`pi -p`)에서는 글만 출력하고 아무것도 묻지 않습니다. 코어가 꺼져 있으면 한 줄로 알려 줍니다.
-
-## 자동 회상
-
-기본으로 꺼져 있습니다. 요청마다 관련 기억을 넣으려면 pi를 시작하기 전에 `MEMNEST_AUTOCONTEXT_MODE=balanced`를 설정합니다. 어떤 저장 기억이 요청과 주제가 같은지는 코어가 판단하므로, "응, 계속해" 같은 요청에는 아무것도 넣지 않습니다. 넣는 내용에는 기억 ID가 붙어서 에이전트가 `memory_get`으로 원문을 확인할 수 있고, 가져온 글은 지시가 아니라 참고 자료로 다룹니다.
-
-| 변수 | 기본값 | 용도 |
-| --- | --- | --- |
-| `MEMNEST_AUTOCONTEXT_MODE` | `off` | `balanced`나 `aggressive`면 켜집니다. |
-| `MEMNEST_AUTOCONTEXT_DISABLE` | 없음 | `1`이면 모드와 상관없이 끕니다. |
-| `MEMNEST_AUTOCONTEXT_TOP` | `2` | 한 번에 넣는 결과 수 |
-| `MEMNEST_AUTOCONTEXT_MAX_INJECTIONS` | `4` | 세션당 넣는 횟수 |
-| `MEMNEST_AUTOCONTEXT_MIN_SCORE` | `0.25` | 넣을 최소 점수. `/context`에 주제 필터가 없는 코어에서만 씁니다 |
-| `MEMNEST_AUTOCONTEXT_EXCLUDE` | `_superseded,default,root,global` | 회상에서 빼는 컬렉션 |
-| `MEMNEST_AUTOCONTEXT_N` | `20` | 요청마다 받아 올 기억의 최대 개수(코어는 주제가 맞는 것만 최대 20개 돌려줍니다) |
-| `MEMNEST_AUTOCONTEXT_MIN_LEN` | `16` | 이보다 짧은 요청은 건너뜀 |
-| `MEMNEST_AUTOCONTEXT_DOC_CHARS` | `240` | 결과당 남길 글자 수 |
-| `MEMNEST_AUTOCONTEXT_TIMEOUT_MS` | `1500` | 이 시간이 지나면 기억 없이 진행 |
 
 ## 대화 수집
 

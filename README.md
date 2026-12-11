@@ -32,7 +32,7 @@ This starts the server and the conversation watcher, and connects the Claude Cod
 
 Needs macOS on Apple Silicon, Linux with systemd (x86_64 with glibc 2.35+, Arm64 with glibc 2.39+), or 64-bit x86 Windows 10/11, and Python 3. On Windows, Python is only used to connect clients ([details](docs/operations.md#windows)). The first write or search downloads an embedding model of about 1.1 GB.
 
-- pi: `pi install npm:pi-memnest@0.6.2`, then check with `/memnest`.
+- pi: `pi install npm:pi-memnest@0.7.0`, then check with `/memnest`.
 - Other MCP clients: connect to `http://127.0.0.1:3111/mcp` ([examples](adapters/README.md)).
 
 ## Use it
@@ -88,8 +88,7 @@ Tools: `memory_search`, `memory_get`, `memory_remember`, `memory_update`, `memor
 
 1. **Save.** A memory is stored exactly as it was written. Nothing rewrites or summarizes it. A small local model turns the text into numbers (an embedding) so it can be found by meaning later.
 2. **Search.** Two searches run on the same question: keyword search finds the same words (file names, numbers, exact terms), vector search finds the same meaning in different words. The two rankings are merged, memories you saved on purpose rank above raw conversation turns, older ones rank lower, and near-duplicates are thinned out. Three results come back by default, each with an ID.
-3. **Automatic recall.** With the prompt hook, memnest looks up memories when you send a prompt and adds only the ones on that prompt's topic. A vague prompt gets none.
-4. **Scope.** Each folder you work in is its own workspace. `playbook` is shared by all of them. Credentials go to the encrypted vault and never appear in search.
+3. **Scope.** Each folder you work in is its own workspace. `playbook` is shared by all of them. Credentials go to the encrypted vault and never appear in search.
 
 No language model runs in any of these steps, which is why saving and searching need no API key. Design reasons: [design decisions](docs/design-decisions.md). How search ranks and what it was measured on: [benchmarks](docs/benchmarks.md).
 

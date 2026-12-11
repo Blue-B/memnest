@@ -61,9 +61,7 @@ Credentials belong in the AES-256-GCM vault. Model-facing vault tools remain hid
 
 ## The prompt hook fails open
 
-`memnest hook` runs while a user is sending a prompt. If the service is unavailable, the workspace is unknown, or another error occurs, it prints nothing and exits successfully. Memory recall must not stop someone from using their agent.
-
-Retrieved content is labeled as untrusted reference data, and embedded markup is escaped before injection.
+`memnest hook` runs while a user is sending a prompt. If the service is unavailable or another error occurs, it prints nothing and exits successfully. Task cards must not stop someone from using their agent.
 
 ## Transcript capture uses one watcher
 

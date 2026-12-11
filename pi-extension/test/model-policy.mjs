@@ -8,7 +8,6 @@ process.env.MEMNEST_DATA_DIR = emptyDataDir;
 process.on("exit", () => rmSync(emptyDataDir, { recursive: true, force: true }));
 process.env.MEMNEST_ALLOWED_MODEL_PROVIDERS = "approved-local";
 process.env.MEMNEST_EXPOSE_SECRET_TOOLS = "1";
-process.env.MEMNEST_AUTOCONTEXT_MODE = "balanced";
 let calls = 0;
 globalThis.fetch = async () => {
   calls++;
@@ -32,4 +31,4 @@ assert.equal(calls,0);
 const result=await tools.get("memory_search").execute("x",{query:"policy fixture",project:"alpha",evidence_only:true},null,null,approved);
 assert.match(result.content[0].text,/local_model_selected_not_truth_verified/);
 assert.equal(calls,1);
-console.log("PASS provider allowlist blocks search/get/credential reads and autocontext before network calls; unknown model fails closed; approved source quotes stay unverified");
+console.log("PASS provider allowlist blocks search/get/credential reads and the prompt hook before network calls; unknown model fails closed; approved source quotes stay unverified");

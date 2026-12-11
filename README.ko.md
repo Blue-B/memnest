@@ -32,7 +32,7 @@ irm https://raw.githubusercontent.com/Blue-B/memnest/main/core/scripts/install.p
 
 Apple Silicon macOS, systemd가 있는 Linux(x86_64는 glibc 2.35 이상, Arm64는 glibc 2.39 이상), 또는 64비트 x86 Windows 10/11과 Python 3이 필요합니다. Windows에서 Python은 클라이언트 연결에만 쓰입니다([자세히](docs/operations.ko.md#windows)). 처음 저장하거나 검색할 때 약 1.1GB 임베딩 모델을 내려받습니다.
 
-- pi: `pi install npm:pi-memnest@0.6.2`을 실행하고 `/memnest`로 확인합니다.
+- pi: `pi install npm:pi-memnest@0.7.0`을 실행하고 `/memnest`로 확인합니다.
 - 그 밖의 MCP 도구: `http://127.0.0.1:3111/mcp`에 연결합니다([연결 예시](adapters/README.ko.md)).
 
 ## 사용법
@@ -88,8 +88,7 @@ hint: stronger matches exist outside this workspace scope: billing (2). Search a
 
 1. **저장.** 기억은 쓴 그대로 저장합니다. 고쳐 쓰거나 요약하지 않습니다. 작은 로컬 모델이 글을 숫자 묶음(임베딩)으로 바꿔 두어서 나중에 뜻으로 찾을 수 있습니다.
 2. **검색.** 같은 질문으로 두 가지 검색을 돌립니다. 키워드 검색은 같은 낱말(파일 이름, 숫자, 정확한 용어)을 찾고, 벡터 검색은 표현이 달라도 뜻이 같은 글을 찾습니다. 두 순위를 합친 뒤, 일부러 저장한 기억은 대화 기록보다 위로, 오래된 것은 아래로 보내고, 거의 같은 글은 솎아 냅니다. 기본으로 3개를 돌려주고 결과마다 ID가 붙습니다.
-3. **자동 회상.** 프롬프트 훅을 쓰면 질문을 보낼 때 memnest가 기억을 찾아, 그 질문의 주제에 맞는 것만 붙여 줍니다. 막연한 질문에는 아무것도 붙이지 않습니다.
-4. **범위.** 작업하는 폴더마다 작업공간이 따로 있고 `playbook`은 모두가 같이 씁니다. 자격 증명은 암호화 금고에 들어가고 검색에는 나오지 않습니다.
+3. **범위.** 작업하는 폴더마다 작업공간이 따로 있고 `playbook`은 모두가 같이 씁니다. 자격 증명은 암호화 금고에 들어가고 검색에는 나오지 않습니다.
 
 이 단계 어디에서도 언어 모델이 돌지 않습니다. 그래서 저장과 검색에 API 키가 필요 없습니다. 이렇게 만든 이유는 [설계 결정](docs/design-decisions.ko.md)에, 검색 순위와 측정 결과는 [벤치마크](docs/benchmarks.ko.md)에 있습니다.
 

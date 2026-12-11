@@ -5,7 +5,6 @@ BIN_SRC="${BIN_SRC:-}"
 PORT="${MEMNEST_PORT:-3111}"
 MODE="${MODE:-user}"
 CONFIGURE_CLIENTS=1
-AUTOCONTEXT=0
 VERIFY=1
 validate_port() {
   case "$PORT" in ''|*[!0-9]*) echo "MEMNEST_PORT must be an integer from 1 to 65535" >&2; exit 2 ;; esac
@@ -15,12 +14,11 @@ validate_port() {
 }
 usage() {
   cat <<'EOF'
-Usage: scripts/setup.sh [--bin /path/to/memnest] [--user|--system] [--no-clients] [--autocontext] [--no-verify]
+Usage: scripts/setup.sh [--bin /path/to/memnest] [--user|--system] [--no-clients] [--no-verify]
 
 Installs and starts Memnest, merges configuration for detected clients, starts
 conversation watch, and verifies a scratch remember/search round trip.
-Task card hooks are installed for Claude Code and Codex; automatic recall is
-opt-in (--autocontext). Other hooks are preserved.
+Task card hooks are installed for Claude Code and Codex. Other hooks are preserved.
 EOF
 }
 while [ "$#" -gt 0 ]; do
@@ -29,7 +27,8 @@ while [ "$#" -gt 0 ]; do
     --user) MODE=user ;;
     --system) MODE=system ;;
     --no-clients) CONFIGURE_CLIENTS=0 ;;
-    --autocontext) AUTOCONTEXT=1 ;;
+    # Removed in 0.7.0; accepted so older install command lines keep working.
+    --autocontext) echo "note: --autocontext was removed in memnest 0.7.0 and is ignored" >&2 ;;
     --no-verify) VERIFY=0 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "unknown argument: $1" >&2; usage; exit 2 ;;
@@ -73,9 +72,7 @@ case "$OS" in
 esac
 
 if [ "$CONFIGURE_CLIENTS" = 1 ]; then
-  client_args=(--bin "$BIN" --url "$BASE_URL")
-  [ "$AUTOCONTEXT" = 0 ] || client_args+=(--autocontext)
-  python3 "$ROOT/scripts/setup-clients.py" "${client_args[@]}"
+  python3 "$ROOT/scripts/setup-clients.py" --bin "$BIN" --url "$BASE_URL"
 fi
 if [ "$VERIFY" = 1 ]; then
   python3 - "$BASE_URL" <<'PY'

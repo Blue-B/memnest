@@ -4,7 +4,7 @@
 # Downloads a release zip, checks its SHA-256, unpacks it and runs the per-user
 # install-windows.ps1 from it (no administrator rights). `irm | iex` cannot pass
 # parameters; to pass install-windows.ps1 parameters use
-#   & ([scriptblock]::Create((irm <same url>))) -Port 3222 -Autocontext
+#   & ([scriptblock]::Create((irm <same url>))) -Port 3222 -NoPath
 # The release comes from the environment:
 #   $env:MEMNEST_VERSION       release tag such as v0.6.0 (default: latest)
 #   $env:MEMNEST_RELEASE_BASE  download base URL (default: the GitHub release)

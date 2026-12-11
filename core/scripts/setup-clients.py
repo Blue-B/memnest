@@ -9,6 +9,7 @@ import pathlib
 import shlex
 import shutil
 import subprocess
+import sys
 
 try:
     import tomllib
@@ -74,7 +75,7 @@ def json_merge(path, mutate, save, finish):
     return True
 
 
-def configure(home, binary, url, force_all, autocontext=False):
+def configure(home, binary, url, force_all):
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
     backup_dir = home / ".memnest" / "setup-backups" / stamp
     manifest = backup_dir / "manifest.json"
@@ -136,10 +137,8 @@ def configure(home, binary, url, force_all, autocontext=False):
         entry["post_sha256"] = digest(after)
         persist_manifest()
 
-    # Task cards need SessionStart and UserPromptSubmit hooks, so they are installed
-    # by default in their cards-only form. Automatic recall stays opt-in.
-    cards_command = command_line([binary.as_posix(), "hook", "--url", url, "--no-recall"])
-    recall_command = command_line([binary.as_posix(), "hook", "--url", url])
+    # Task cards need SessionStart and UserPromptSubmit hooks.
+    cards_command = command_line([binary.as_posix(), "hook", "--url", url])
 
     def ours(handler):
         try:
@@ -152,16 +151,9 @@ def configure(home, binary, url, force_all, autocontext=False):
         events = cfg.setdefault("hooks", {})
         for event in ("SessionStart", "UserPromptSubmit"):
             groups = events.setdefault(event, [])
-            recall = autocontext and event == "UserPromptSubmit"
-            if recall:
-                # Upgrade only our own cards-only entry; other commands are left alone.
-                for group in groups:
-                    if isinstance(group, dict) and isinstance(group.get("hooks"), list):
-                        group["hooks"] = [h for h in group["hooks"] if not (isinstance(h, dict) and h.get("command") == cards_command)]
-                groups[:] = [g for g in groups if not (isinstance(g, dict) and g.get("hooks") == [])]
             handlers = [h for g in groups if isinstance(g, dict) for h in g.get("hooks", []) if isinstance(h, dict)]
             if not any(ours(h) for h in handlers):
-                groups.append({"hooks": [{"type": "command", "command": recall_command if recall else cards_command}]})
+                groups.append({"hooks": [{"type": "command", "command": cards_command}]})
 
     detected = []
     if claude:
@@ -288,16 +280,19 @@ def main():
     parser.add_argument("--bin", type=pathlib.Path, default=pathlib.Path.home() / ".local/bin/memnest")
     parser.add_argument("--url", default="http://127.0.0.1:3111")
     parser.add_argument("--all", action="store_true", help="configure all known JSON/TOML clients (mainly for validation)")
-    parser.add_argument("--autocontext", action="store_true", help="opt in to Claude Code and Codex prompt-time memory recall (task card hooks are installed either way; other hooks are preserved)")
+    # Removed in 0.7.0; still accepted so older install command lines keep working.
+    parser.add_argument("--autocontext", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--restore", type=pathlib.Path)
     parser.add_argument("--force-restore", action="store_true", help="overwrite client changes made after setup")
     args = parser.parse_args()
     if args.force_restore and not args.restore:
         parser.error("--force-restore requires --restore")
+    if args.autocontext:
+        print("note: --autocontext was removed in memnest 0.7.0 and is ignored; task card hooks are installed as usual", file=sys.stderr)
     if args.restore:
         restore(args.restore.expanduser().resolve(), args.force_restore)
     else:
-        configure(args.home.expanduser().resolve(), args.bin.expanduser().resolve(), args.url.rstrip("/"), args.all, args.autocontext)
+        configure(args.home.expanduser().resolve(), args.bin.expanduser().resolve(), args.url.rstrip("/"), args.all)
 
 
 if __name__ == "__main__":

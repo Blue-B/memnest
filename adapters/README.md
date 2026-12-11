@@ -11,9 +11,9 @@ Memnest keeps the core platform-neutral. Any agent can use the HTTP API or the M
 | HTTP API | Long-running local service shared by several clients. |
 | MCP over Streamable HTTP | `POST /mcp` on the same port as the API, so several hosts share one process and one store. |
 | MCP over stdio | Tool access for a client that spawns its own child process. |
-| `memnest hook`, `memnest watch` | Core subcommands that give any host prompt-time injection and transcript capture without an extension. On `SessionStart` and `UserPromptSubmit` the hook also runs [task cards](../docs/task-cards.md). |
+| `memnest hook`, `memnest watch` | Core subcommands that give any host [task cards](../docs/task-cards.md) on `SessionStart` and `UserPromptSubmit`, and transcript capture, without an extension. |
 | MCP `task_card`, `POST /task-card` | The task card tool for any MCP client or plain HTTP adapter. |
-| `pi-extension/` | Six canonical tools (including `task_card`), four opt-in vault tools, scoped Autocontext, and `/memnest`. |
+| `pi-extension/` | Six canonical tools (including `task_card`), four opt-in vault tools, and `/memnest`. |
 | `adapters/generic-http/` | Dependency-free JSONL reference adapter for other hosts. |
 
 ## Adapter contract

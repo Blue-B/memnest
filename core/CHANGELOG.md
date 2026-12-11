@@ -4,6 +4,17 @@
 
 All notable changes to the `memnest` Rust engine are recorded here.
 
+## [0.7.0] - 2026-12-11
+
+### Removed
+
+- Automatic memory recall. `memnest hook` now answers with task cards only and no longer adds searched memories to prompts. In a month of real Claude Code use it added memories 3 times, all unrelated to the prompt, while agents searched explicitly when they needed a memory. `--no-recall` and the setup option `--autocontext` are still accepted and ignored, so existing hook entries and install command lines keep working. Setup now writes `memnest hook --url <url>`. The `POST /context` endpoint is unchanged.
+
+### Changed
+
+- The embedding model is released after 15 minutes without an embedding request and reloads on the next one, so an idle server holds about 0.5 GB instead of about 2 GB. `MEMNEST_EMBED_IDLE_UNLOAD_SECS` changes the wait; `0` keeps the old always-loaded behavior. The first request after an unload waits for the reload, about 3 seconds. Task card hooks in pi, Claude Code and Codex search when a prompt is sent, which starts the reload, so an agent's first search a few seconds later usually finds the model ready.
+- Freed heap memory is returned to the operating system after the model loads or unloads, which cuts about 0.24 GB from a loaded server.
+
 ## [0.6.2] - 2026-12-10
 
 - Updated `cookie` to 0.18.3, `serde_json` to 1.0.157 and `url` to 2.5.9 to address five dependency advisories. The watcher format is unchanged from 0.6.1.

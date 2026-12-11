@@ -4,6 +4,10 @@
 
 All notable changes to `pi-memnest` are recorded here.
 
+## [0.7.0] - 2026-12-11
+
+- Removed Autocontext, the optional (off by default) automatic memory recall. The `MEMNEST_AUTOCONTEXT_*` settings no longer do anything, and `/memnest` no longer shows an Autocontext line. Explicit `memory_search` and task cards are unchanged.
+
 ## [0.6.2] - 2026-12-10
 
 - Version alignment with the core security release. No extension behavior changed since 0.6.1.

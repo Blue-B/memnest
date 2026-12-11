@@ -5,6 +5,7 @@ param(
   [int]$Port = 3111,
   [string]$BinPath = "",
   [string[]]$WatchPath = @(),
+  # Removed in 0.7.0 and ignored; kept so older install command lines still parse.
   [switch]$Autocontext,
   [switch]$NoClients,
   [switch]$NoVerify,
@@ -180,7 +181,7 @@ if (-not $NoClients) {
   $python = Find-Python
   if ($python) {
     $clientArguments = @($python | Select-Object -Skip 1) + @((Join-Path $InstallDir "scripts\setup-clients.py"), "--bin", $Exe, "--url", $BaseUrl)
-    if ($Autocontext) { $clientArguments += "--autocontext" }
+    if ($Autocontext) { Write-Host "note: -Autocontext was removed in memnest 0.7.0 and is ignored" }
     & $python[0] @clientArguments
     if ($LASTEXITCODE -ne 0) { throw "client setup failed; the server and watcher are installed and running" }
   }
@@ -189,7 +190,7 @@ if (-not $NoClients) {
     Write-Host "  python `"$InstallDir\scripts\setup-clients.py`" --bin `"$Exe`" --url $BaseUrl"
     Write-Host "or connect a client by hand:"
     Write-Host "  MCP endpoint (Claude Code, Codex, Cursor, others): $BaseUrl/mcp"
-    Write-Host "  Task card hook for SessionStart and UserPromptSubmit: `"$($Exe.Replace('\', '/'))`" hook --url $BaseUrl --no-recall"
+    Write-Host "  Task card hook for SessionStart and UserPromptSubmit: `"$($Exe.Replace('\', '/'))`" hook --url $BaseUrl"
   }
 }
 

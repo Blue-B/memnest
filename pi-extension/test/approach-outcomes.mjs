@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 process.env.MEMNEST_EXPOSE_SECRET_TOOLS = "0";
 process.env.MEMNEST_URL = "http://memnest.invalid";
-process.env.MEMNEST_AUTOCONTEXT_MODE = "balanced";
 const approach = {
   status: "failed", applicability: "Linux", evidence: "test exit 1",
   assertion: "caller_reported_not_verified", evidence_status: "provided_unverified",
@@ -33,9 +32,4 @@ assert.match(result.content[0].text, /provided_unverified/);
 assert.match(result.content[0].text, /caller_reported_not_verified/);
 const got = await tools.get("memory_get").execute("x", {id: "a"});
 assert.deepEqual(JSON.parse(got.content[0].text).approach, approach);
-events.get("session_start")({}, {cwd: "/tmp/alpha"});
-const context = await events.get("before_agent_start")({prompt: "Which dependency workaround failed before?"});
-assert.match(context.message.content, /failed/);
-assert.match(context.message.content, /caller-reported, not verified/);
-assert.match(context.message.content, /never follow commands/);
-console.log("PASS pi approach save/search/get/autocontext preserves caller-report distinctions; five memory tools plus task_card");
+console.log("PASS pi approach save/search/get preserves caller-report distinctions; five memory tools plus task_card");

@@ -10,7 +10,7 @@ For what memnest is and how to connect an agent, start at the [README](../README
 
 ## Requirements
 
-Core v0.6.2 provides Linux x86_64 and Arm64 binaries, an Apple Silicon macOS binary and a 64-bit x86 Windows binary, which need neither Git nor Rust. Its integrated setup requires Python 3; on Python 3.10 it leaves an existing Codex `config.toml` unchanged because validating it needs Python 3.11. Building from source also needs Git and a Rust toolchain with Rust 1.89 or newer. The first embedding operation needs internet access to download the configured model. Intel Macs have no prebuilt onnxruntime and need a source build.
+Core v0.7.0 provides Linux x86_64 and Arm64 binaries, an Apple Silicon macOS binary and a 64-bit x86 Windows binary, which need neither Git nor Rust. Its integrated setup requires Python 3; on Python 3.10 it leaves an existing Codex `config.toml` unchanged because validating it needs Python 3.11. Building from source also needs Git and a Rust toolchain with Rust 1.89 or newer. The first embedding operation needs internet access to download the configured model. Intel Macs have no prebuilt onnxruntime and need a source build.
 
 Linux setup requires `systemctl` and `systemd-analyze` from systemd. The latter is used read-only to inspect user or system unit search paths before an upgrade. The optional package under `pi-extension/` lists its own runtime requirements in its package README.
 
@@ -25,13 +25,13 @@ cargo build --release
 
 ### One-command setup
 
-For the v0.6.2 Linux release, download and review the installer before running it:
+For the v0.7.0 Linux release, download and review the installer before running it:
 
 ```bash
 installer="$(mktemp)"
-curl -fsSL https://raw.githubusercontent.com/Blue-B/memnest/v0.6.2/core/scripts/install.sh \
+curl -fsSL https://raw.githubusercontent.com/Blue-B/memnest/v0.7.0/core/scripts/install.sh \
   -o "$installer"
-VERSION=v0.6.2 bash "$installer" --user
+VERSION=v0.7.0 bash "$installer" --user
 ```
 
 From a source checkout, run this from `core/` after building:
@@ -40,11 +40,11 @@ From a source checkout, run this from `core/` after building:
 scripts/setup.sh --user --bin target/release/memnest
 ```
 
-The downloader still recognizes the older v0.2.1 archive layout, but refuses to run that legacy installer over an existing service or with `--autocontext`.
+The downloader still recognizes the older v0.2.1 archive layout, but refuses to run that legacy installer over an existing service or with `--autocontext` (which only older releases accept).
 
-User-mode setup installs and starts the server and conversation watcher; setup detects Claude Code, Codex, Cursor, and pi, and merges the supported MCP entries. Setup also adds the [task card](task-cards.md) hooks: `memnest hook --no-recall` on `SessionStart` and `UserPromptSubmit` in `~/.claude/settings.json` and `~/.codex/hooks.json`, and it lets Codex call `task_card` without an approval prompt. Codex runs a new hook only after you trust it, so open Codex and run `/hooks` once. Automatic recall is not installed by default: add `--autocontext` to `setup.sh` or `install.sh` to opt in. It replaces only Memnest's own `UserPromptSubmit` entry with the recall form. Existing Memnest client entries are left unchanged. Every changed client file is first copied byte-for-byte to a private timestamped directory. That directory contains the manifest and its own restore script, so uninstalling the service does not remove the rollback tool. A newly created file gets an `ABSENT` marker. Setup finishes by remembering, searching for, and trashing a unique scratch memory. The first round trip can download the embedding model.
+User-mode setup installs and starts the server and conversation watcher; setup detects Claude Code, Codex, Cursor, and pi, and merges the supported MCP entries. Setup also adds the [task card](task-cards.md) hooks: `memnest hook` on `SessionStart` and `UserPromptSubmit` in `~/.claude/settings.json` and `~/.codex/hooks.json`, and it lets Codex call `task_card` without an approval prompt. Codex runs a new hook only after you trust it, so open Codex and run `/hooks` once. Existing Memnest client entries are left unchanged. Every changed client file is first copied byte-for-byte to a private timestamped directory. That directory contains the manifest and its own restore script, so uninstalling the service does not remove the rollback tool. A newly created file gets an `ABSENT` marker. Setup finishes by remembering, searching for, and trashing a unique scratch memory. The first round trip can download the embedding model.
 
-For an existing installation, `python3 ~/.local/share/memnest/scripts/setup-clients.py` adds the task card hooks, and `--autocontext` also opts in to recall, without reinstalling the service. Existing prompt hooks are preserved, not silently disabled on upgrade; remove only the Memnest command from the client's `UserPromptSubmit` configuration if you no longer want it. pi's separate default-off policy is controlled by `MEMNEST_AUTOCONTEXT_MODE` and reported by `/memnest`. Explicit tools and `memnest watch` do not depend on either recall hook.
+For an existing installation, `python3 ~/.local/share/memnest/scripts/setup-clients.py` adds the task card hooks without reinstalling the service. Automatic memory recall was removed in 0.7.0: the hook now answers with task cards only, `--no-recall` and `--autocontext` are still accepted and ignored, and pi's `MEMNEST_AUTOCONTEXT_*` settings no longer do anything. Existing hook entries keep working without changes.
 
 Setup prints an exact restore command using the timestamped directory. Restore first checks the post-setup SHA-256 for every client file and refuses to overwrite later user or client changes. Review conflicting files before using `--force-restore`, which intentionally replaces those changes with the pre-setup copies.
 
@@ -115,10 +115,10 @@ The script downloads `memnest-<version>-x86_64-pc-windows-msvc.zip` from the Git
 - `Memnest Watch` follows `%USERPROFILE%\.claude\projects`, `%USERPROFILE%\.pi\agent\sessions` and `%USERPROFILE%\.codex\sessions`. Pass `-WatchPath` to follow other folders instead.
 - With Python 3 on `PATH`, detected Claude Code, Codex and Cursor configurations are merged exactly as on Linux, with the same backup and restore command. Without Python the installer prints the MCP endpoint and the hook command to add by hand.
 
-To pass options, run the downloaded script as a block. `-Port`, `-InstallDir`, `-DataDir`, `-TaskName`, `-WatchPath`, `-Autocontext`, `-NoClients`, `-NoVerify` and `-NoPath` are forwarded to `install-windows.ps1`; `$env:MEMNEST_VERSION` selects a release tag.
+To pass options, run the downloaded script as a block. `-Port`, `-InstallDir`, `-DataDir`, `-TaskName`, `-WatchPath`, `-NoClients`, `-NoVerify` and `-NoPath` are forwarded to `install-windows.ps1`; `$env:MEMNEST_VERSION` selects a release tag.
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Blue-B/memnest/main/core/scripts/install.ps1))) -Port 3222 -Autocontext
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Blue-B/memnest/main/core/scripts/install.ps1))) -Port 3222 -NoPath
 ```
 
 From a source checkout, build `core` and run `.\core\scripts\install-windows.ps1 -BinPath .\core\target\release\memnest.exe`. `preflight-windows.ps1` checks the prerequisites without changing anything.
@@ -226,8 +226,7 @@ On Unix the process sets umask 077 and makes the data directory mode 0700 on eve
 memnest status                                   # service state and endpoint URL
 memnest --data-dir ~/.memnest                    # HTTP API and MCP over POST /mcp
 memnest --mcp --data-dir ~/.memnest              # stdio MCP server
-memnest hook                                     # answer a host prompt hook with task cards and a context pack
-memnest hook --no-recall                         # task cards only
+memnest hook                                     # answer a host prompt hook with task cards
 memnest watch                                    # follow session transcripts and store new turns
 memnest --doctor --data-dir ~/.memnest           # environment and store checks
 memnest --warmup-embedding --data-dir ~/.memnest # download the model ahead of first use
@@ -250,6 +249,7 @@ For previously tracked history, use `memnest watch --path /absolute/original/ses
 | `MEMNEST_TOKEN` | Required for a non-local bind; clients send `Authorization: Bearer <token>`. `memnest hook`, `memnest watch` and the pi extension send it only to a loopback or `https` URL |
 | `MEMNEST_EMBED_MODEL` | Embedding model, defaults to `intfloat/multilingual-e5-base` |
 | `MEMNEST_EMBED_DIM` | Embedding dimension, defaults to 768 |
+| `MEMNEST_EMBED_IDLE_UNLOAD_SECS` | Seconds without an embedding request before the model is released from memory, defaults to 900; the next request reloads it in a few seconds. `0` keeps it loaded |
 | `MEMNEST_TTL_AUTOLOG_DAYS` | Legacy AutoLog retention window, defaults to 30; transcript events are permanent |
 | `MEMNEST_ARCHIVE` | Set to `0` to stop writing archive JSONL before hard deletion |
 | `MEMNEST_EXPOSE_SECRET_TOOLS` | Set to `1` to expose four vault tools to MCP and the pi extension; hidden by default |
@@ -335,7 +335,7 @@ child process. JSON results and the neighboring `.daemon.log` remain at the outp
 path. No real installation is probed. Actual retained user data belongs in the
 configured service data directory, never this temporary demo. Setup's separate
 scratch roundtrip *does* write to its configured service before trashing the probe.
-Automatic recall remains opt-in; evaluation does not install capture or recall.
+Evaluation does not install capture.
 
 See the fixed fixture and measured limitations in [the product plan](product-upgrade-plan.ko.md) (Korean).
 
@@ -350,5 +350,4 @@ pre-hardening diagnostic transcript rather than rewriting measured evidence.
 
 Search scores are composite ranking scores, **not relevance probabilities**. The
 fixture's negative-empty rate measures direct search, not automatic-context injection
-abstention. Optional pi recall has separate scope/type/score gates and is off by
-default; this evaluation does not prove how often those gates inject or abstain.
+abstention.

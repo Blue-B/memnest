@@ -1,4 +1,3 @@
-import { installAutocontext } from "./autocontext.js";
 import { installTaskCards } from "./task-card.js";
 import { installCommands } from "./commands.js";
 import { memoryReadAllowed, MODEL_POLICY_ERROR } from "./model-policy.js";
@@ -115,7 +114,6 @@ function registerTool(
 }
 
 export default function register(pi: ExtensionAPI): void {
-	const autocontextEnabled = installAutocontext(pi);
 	const { status: taskCardStatus, control: cardControl } = installTaskCards(pi, call);
 	installCommands(pi, { call, url: URL, cards: cardControl });
 	pi.registerCommand?.("memnest", {
@@ -156,7 +154,6 @@ export default function register(pi: ExtensionAPI): void {
 				"Memnest ok",
 				`Memories: ${count}`,
 				`Data: ${healthData.data_dir}`,
-				`Autocontext: ${autocontextEnabled ? "on (explicit opt-in)" : "off"}`,
 				`Vault tools: ${secretToolsEnabled ? "available" : "hidden"}`,
 			];
 			if (!secretToolsEnabled)

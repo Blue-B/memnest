@@ -51,7 +51,7 @@ Purge is not physical secure erasure. It does not delete previous archive files,
 
 ## Model routing
 
-In pi, `MEMNEST_ALLOWED_MODEL_PROVIDERS` is an optional comma-separated allowlist. For example, a trusted deployment can allow only its registered local provider. The bridge blocks new searches, memory reads, credential reads, and automatic recall for unapproved or unknown model contexts before sending a retrieval request.
+In pi, `MEMNEST_ALLOWED_MODEL_PROVIDERS` is an optional comma-separated allowlist. For example, a trusted deployment can allow only its registered local provider. The bridge blocks new searches, memory reads, credential reads, and task card lookups for unapproved or unknown model contexts before sending a retrieval request.
 
 This checks the runtime's declared provider ID. It cannot attest that a proxy stays local, restrict other API clients, stop an authorized user from copying data, or erase older conversation history. Start a fresh session when changing data/model boundaries and enforce actual egress at your trusted gateway. Local storage by itself does not keep retrieved text away from a cloud model.
 

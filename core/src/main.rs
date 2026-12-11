@@ -73,9 +73,9 @@ enum CliCommand {
         #[arg(long)]
         diagnose: bool,
     },
-    /// Answer a host's prompt hook with a context pack, for automatic injection
-    /// without a per-host extension. Reads the hook payload on stdin and writes
-    /// the reply on stdout; never fails, so it cannot block a prompt.
+    /// Answer a host's prompt hook with task cards, without a per-host extension.
+    /// Reads the hook payload on stdin and writes the reply on stdout; never
+    /// fails, so it cannot block a prompt.
     Hook {
         /// Address of the running service. Defaults to MEMNEST_URL, then http://127.0.0.1:3111.
         #[arg(long)]
@@ -86,8 +86,9 @@ enum CliCommand {
         /// Give up on the service after this long and inject nothing.
         #[arg(long, default_value_t = 2000)]
         timeout_ms: u64,
-        /// Task cards only: skip automatic recall, which stays opt-in.
-        #[arg(long)]
+        /// Accepted and ignored: automatic recall was removed in 0.7.0, so every
+        /// hook is task cards only. Kept so existing hook commands keep working.
+        #[arg(long, hide = true)]
         no_recall: bool,
     },
     /// Print portable watcher positions as v2 JSON; no running server or memory DB is needed.
@@ -171,9 +172,9 @@ async fn main() -> anyhow::Result<()> {
                 url,
                 format,
                 timeout_ms,
-                no_recall,
+                no_recall: _,
             } => {
-                memnest::hook::run(url.as_deref(), *format, *timeout_ms, !*no_recall).await;
+                memnest::hook::run(url.as_deref(), *format, *timeout_ms).await;
             }
             // Talks to the service over HTTP like any other adapter, so it also
             // stays off the paths that open the data directory.

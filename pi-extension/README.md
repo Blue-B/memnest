@@ -11,12 +11,12 @@ Connects [pi](https://github.com/badlogic/pi-mono) to a running [memnest](https:
 Needs Node.js 20+, pi, and a memnest service (normally `http://127.0.0.1:3111`).
 
 ```bash
-pi install npm:pi-memnest@0.6.2
+pi install npm:pi-memnest@0.7.0
 ```
 
 If Memnest is already registered from a local path or another version, remove that entry first to avoid duplicate tools. A pinned version is not changed by `pi update --extensions`.
 
-Set `MEMNEST_URL` for another address and `MEMNEST_TOKEN` if the core requires a token. Check the connection with `/memnest`: it shows service health, memory count, data directory, whether Autocontext is on, the active task cards, and which card this session records into.
+Set `MEMNEST_URL` for another address and `MEMNEST_TOKEN` if the core requires a token. Check the connection with `/memnest`: it shows service health, memory count, data directory, the active task cards, and which card this session records into.
 
 ## Tools
 
@@ -66,23 +66,6 @@ These run in the pi terminal UI without the model, and nothing they show is sent
 The last two need a core with `POST /recent` and `POST /reviewed` (0.6.0 or newer); an older core answers with a one-line "too old" message.
 
 Without a UI (`pi -p`) the commands print text and do not ask anything. If the core is not running they say so in one line.
-
-## Autocontext
-
-Off by default. To add related memories to each prompt, set `MEMNEST_AUTOCONTEXT_MODE=balanced` before starting pi. The core decides which saved memories share the prompt's topic, so a prompt such as "ok, go on" gets nothing. Each card shows memory IDs so the agent can check the full text with `memory_get`; retrieved text is treated as reference data, not instructions.
-
-| Variable | Default | Purpose |
-| --- | --- | --- |
-| `MEMNEST_AUTOCONTEXT_MODE` | `off` | `balanced` or `aggressive` turns recall on. |
-| `MEMNEST_AUTOCONTEXT_DISABLE` | unset | `1` turns recall off regardless of mode. |
-| `MEMNEST_AUTOCONTEXT_TOP` | `2` | Results per card. |
-| `MEMNEST_AUTOCONTEXT_MAX_INJECTIONS` | `4` | Cards per session. |
-| `MEMNEST_AUTOCONTEXT_MIN_SCORE` | `0.25` | Minimum score to inject. Used only with a core that has no on-topic filter in `/context`. |
-| `MEMNEST_AUTOCONTEXT_EXCLUDE` | `_superseded,default,root,global` | Collections never recalled. |
-| `MEMNEST_AUTOCONTEXT_N` | `20` | Most memories asked for per prompt (the core returns at most 20 on-topic ones). |
-| `MEMNEST_AUTOCONTEXT_MIN_LEN` | `16` | Shorter prompts are skipped. |
-| `MEMNEST_AUTOCONTEXT_DOC_CHARS` | `240` | Characters kept per result. |
-| `MEMNEST_AUTOCONTEXT_TIMEOUT_MS` | `1500` | The prompt goes on without a card after this. |
 
 ## Conversation capture
 

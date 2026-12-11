@@ -29,7 +29,7 @@ class SetupClientsTest(unittest.TestCase):
             (home / ".claude").mkdir()
             (home / ".claude.json").write_text(original)
             binary = pathlib.Path("/opt/Memnest Tools/memnest")
-            manifest = setup_clients.configure(home, binary, "http://127.0.0.1:3111", True, autocontext=True)
+            manifest = setup_clients.configure(home, binary, "http://127.0.0.1:3111", True)
             self.assertIsNotNone(manifest)
             claude = read_json(home / ".claude.json")
             self.assertTrue(claude["keep"]["user"])
@@ -44,7 +44,7 @@ class SetupClientsTest(unittest.TestCase):
             self.assertEqual(stat.S_IMODE((manifest.parent / "setup-clients.py").stat().st_mode), 0o700)
             self.assertTrue(all(stat.S_IMODE(pathlib.Path(entry["backup"]).stat().st_mode) == 0o600 for entry in manifest_doc["files"]))
             first_manifest = manifest.read_text()
-            self.assertIsNone(setup_clients.configure(home, binary, "http://127.0.0.1:3111", True, autocontext=True))
+            self.assertIsNone(setup_clients.configure(home, binary, "http://127.0.0.1:3111", True))
             self.assertEqual(manifest.read_text(), first_manifest)
             setup_clients.restore(manifest)
             self.assertEqual((home / ".claude.json").read_text(), original)
@@ -63,7 +63,7 @@ class SetupClientsTest(unittest.TestCase):
             "C:/Users/me/AppData/Local/memnest/bin/memnest.exe hook",
         )
 
-    def test_default_installs_card_hooks_and_recall_stays_opt_in(self):
+    def test_installs_card_hooks_and_keeps_other_and_older_hooks(self):
         with tempfile.TemporaryDirectory() as directory:
             home = pathlib.Path(directory)
             binary = pathlib.Path("/opt/memnest")
@@ -73,7 +73,7 @@ class SetupClientsTest(unittest.TestCase):
             other = {"type": "command", "command": "other-tool hook"}
             settings.write_text(json.dumps({"hooks": {"UserPromptSubmit": [{"hooks": [other]}]}}))
             setup_clients.configure(home, binary, url, True)
-            cards = "/opt/memnest hook --url http://127.0.0.1:3111 --no-recall"
+            cards = "/opt/memnest hook --url http://127.0.0.1:3111"
 
             def commands(path, event):
                 return [h["command"] for g in read_json(path)["hooks"][event] for h in g["hooks"]]
@@ -86,14 +86,12 @@ class SetupClientsTest(unittest.TestCase):
             self.assertIn('[mcp_servers.memnest.tools.task_card]\napproval_mode = "approve"', config)
             if setup_clients.tomllib is not None:
                 setup_clients.tomllib.loads(config)
-            # Opting in upgrades only memnest's own entry; other hooks stay.
-            setup_clients.configure(home, binary, url, True, autocontext=True)
-            recall = "/opt/memnest hook --url http://127.0.0.1:3111"
-            self.assertEqual(commands(settings, "UserPromptSubmit"), ["other-tool hook", recall])
-            self.assertEqual(commands(settings, "SessionStart"), [cards])
-            before = settings.read_bytes()
-            self.assertIsNone(setup_clients.configure(home, binary, url, True))
-            self.assertEqual(settings.read_bytes(), before, "existing hooks are never removed by default setup")
+            # An entry written by an older setup (--no-recall) is still ours: no duplicate.
+            older = "/opt/memnest hook --url http://127.0.0.1:3111 --no-recall"
+            settings.write_text(json.dumps({"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": older}]}], "UserPromptSubmit": [{"hooks": [other]}, {"hooks": [{"type": "command", "command": older}]}]}}))
+            setup_clients.configure(home, binary, url, True)
+            self.assertEqual(commands(settings, "SessionStart"), [older])
+            self.assertEqual(commands(settings, "UserPromptSubmit"), ["other-tool hook", older], "existing hooks are never removed or duplicated")
 
     def test_restore_refuses_later_changes_without_force(self):
         with tempfile.TemporaryDirectory() as directory:

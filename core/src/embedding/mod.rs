@@ -2,7 +2,11 @@ use anyhow::{Context, Result, anyhow};
 use fastembed::{EmbeddingModel, InitOptions, TextEmbedding};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
+
+/// Default idle time before the resident model is dropped (it reloads on the next request).
+const IDLE_UNLOAD_DEFAULT_SECS: u64 = 900;
 
 /// Maximum number of cached embeddings (FIFO eviction).
 /// Each f32x768 vector ≈ 3 KB, so 512 entries ≈ 1.5 MB.
@@ -35,8 +39,13 @@ impl EmbedCache {
     }
 }
 
+struct ModelSlot {
+    model: Option<TextEmbedding>,
+    last_used: Instant,
+}
+
 pub struct Embedder {
-    model: Mutex<Option<TextEmbedding>>,
+    model: Arc<Mutex<ModelSlot>>,
     dim: usize,
     model_name: String,
     cache_dir: PathBuf,
@@ -46,15 +55,42 @@ pub struct Embedder {
 
 impl Embedder {
     pub fn new(model_name: &str, dim: usize, cache_dir: &Path) -> Result<Self> {
+        // MEMNEST_EMBED_IDLE_UNLOAD_SECS=0 keeps the model loaded for the life of the process.
+        let idle_secs = std::env::var("MEMNEST_EMBED_IDLE_UNLOAD_SECS")
+            .ok()
+            .and_then(|value| value.trim().parse().ok())
+            .unwrap_or(IDLE_UNLOAD_DEFAULT_SECS);
+        Self::build(
+            model_name,
+            dim,
+            cache_dir,
+            (idle_secs > 0).then(|| Duration::from_secs(idle_secs)),
+        )
+    }
+
+    fn build(
+        model_name: &str,
+        dim: usize,
+        cache_dir: &Path,
+        idle_unload: Option<Duration>,
+    ) -> Result<Self> {
         parse_embedding_model(model_name)?;
+        // Default: keep model resident in memory after first load.
+        // Set MEMNEST_EMBED_KEEP_LOADED=0 to opt out (e.g. for memory-constrained envs).
+        let keep_loaded = env_flag("MEMNEST_EMBED_KEEP_LOADED", true);
+        let model = Arc::new(Mutex::new(ModelSlot {
+            model: None,
+            last_used: Instant::now(),
+        }));
+        if keep_loaded && let Some(idle) = idle_unload {
+            spawn_idle_unloader(Arc::downgrade(&model), idle);
+        }
         Ok(Self {
-            model: Mutex::new(None),
+            model,
             dim,
             model_name: model_name.to_string(),
             cache_dir: cache_dir.to_path_buf(),
-            // Default: keep model resident in memory after first load.
-            // Set MEMNEST_EMBED_KEEP_LOADED=0 to opt out (e.g. for memory-constrained envs).
-            keep_loaded: env_flag("MEMNEST_EMBED_KEEP_LOADED", true),
+            keep_loaded,
             cache: Mutex::new(EmbedCache::default()),
         })
     }
@@ -64,7 +100,7 @@ impl Embedder {
     }
 
     pub fn is_loaded(&self) -> bool {
-        self.model.lock().is_ok_and(|model| model.is_some())
+        self.model.lock().is_ok_and(|slot| slot.model.is_some())
     }
 
     pub fn encode_query(&self, text: &str) -> Result<Vec<f32>> {
@@ -87,12 +123,14 @@ impl Embedder {
             .model
             .lock()
             .map_err(|_| anyhow!("embedding model lock poisoned"))?;
-        let model = self.ensure_model(&mut slot)?;
+        let model = self.ensure_model(&mut slot.model)?;
         let mut embeddings = model
             .embed(vec![input], None)
             .context("native embedding failed")?;
+        slot.last_used = Instant::now();
         if !self.keep_loaded {
-            *slot = None;
+            slot.model = None;
+            release_freed_memory();
         }
         let embedding = embeddings
             .pop()
@@ -108,10 +146,46 @@ impl Embedder {
         slot: &'a mut Option<TextEmbedding>,
     ) -> Result<&'a mut TextEmbedding> {
         if slot.is_none() {
+            let started = Instant::now();
             *slot = Some(init_model(&self.model_name, &self.cache_dir)?);
+            // Loading parses and optimizes the whole graph; give that scratch memory back.
+            release_freed_memory();
+            tracing::info!("embedding model loaded in {:?}", started.elapsed());
         }
         slot.as_mut()
             .ok_or_else(|| anyhow!("embedding model failed to initialize"))
+    }
+}
+
+/// Drops the model once it has gone unused for `idle`. The thread ends with the `Embedder`.
+fn spawn_idle_unloader(model: Weak<Mutex<ModelSlot>>, idle: Duration) {
+    let tick = idle.min(Duration::from_secs(30));
+    let spawned = std::thread::Builder::new()
+        .name("memnest-embed-idle".into())
+        .spawn(move || {
+            loop {
+                std::thread::sleep(tick);
+                let Some(model) = model.upgrade() else { break };
+                let Ok(mut slot) = model.lock() else { break };
+                if slot.model.is_some() && slot.last_used.elapsed() >= idle {
+                    slot.model = None;
+                    drop(slot);
+                    release_freed_memory();
+                    tracing::info!("embedding model unloaded after {idle:?} idle");
+                }
+            }
+        });
+    if let Err(error) = spawned {
+        tracing::warn!("embedding idle unloader not started: {error}");
+    }
+}
+
+/// glibc keeps freed heap pages mapped; return them so RSS drops after a model unload.
+fn release_freed_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: malloc_trim only releases free heap memory and has no preconditions.
+    unsafe {
+        libc::malloc_trim(0);
     }
 }
 
@@ -164,5 +238,28 @@ fn parse_embedding_model(model_name: &str) -> Result<EmbeddingModel> {
             "unsupported embedding model '{other}'. \
              Supported: intfloat/multilingual-e5-base, intfloat/multilingual-e5-large, BAAI/bge-m3"
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn idle_model_is_released_and_reloads_on_the_next_request() {
+        let cache = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/test-model-cache");
+        let embedder = Embedder::build(
+            "intfloat/multilingual-e5-base",
+            768,
+            &cache,
+            Some(Duration::from_secs(1)),
+        )
+        .unwrap();
+        embedder.encode_query("first request").unwrap();
+        assert!(embedder.is_loaded());
+        std::thread::sleep(Duration::from_secs(3));
+        assert!(!embedder.is_loaded());
+        embedder.encode_query("second request").unwrap();
+        assert!(embedder.is_loaded());
     }
 }
