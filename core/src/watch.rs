@@ -84,6 +84,7 @@ struct Event {
     event_id: String,
     /// Host-provided id retained as provenance, never used alone for dedup.
     host_event_id: Option<String>,
+    said_at: Option<DateTime<Utc>>,
 }
 
 impl Event {
@@ -399,6 +400,7 @@ fn parse_claude_code(line: &Value) -> Option<Event> {
             .filter(|cwd| !cwd.is_empty()),
         event_id: String::new(),
         host_event_id: line.get("uuid").and_then(Value::as_str).map(str::to_string),
+        said_at: timestamp(line),
     })
 }
 
@@ -466,25 +468,43 @@ fn parse_pi(line: &Value, state: &FileState) -> Option<Event> {
         cwd: state.cwd.clone(),
         event_id: String::new(),
         host_event_id: line.get("id").and_then(Value::as_str).map(str::to_string),
+        said_at: timestamp(line),
     })
 }
 
 /// Codex keeps conversation events under `event_msg`; only the two visible
 /// message variants are conversation text. Developer messages, reasoning,
 /// images, and tool traffic have different event types and are ignored.
+///
+/// Since August 2026 Codex writes each message as a completed item instead of a
+/// `user_message` or `agent_message` event. A rollout holds one form or the other.
 fn parse_codex(line: &Value, state: &FileState) -> Option<Event> {
     if state.sidechain || line.get("type").and_then(Value::as_str) != Some("event_msg") {
         return None;
     }
     let payload = line.get("payload")?;
-    let role = match payload.get("type").and_then(Value::as_str) {
-        Some("user_message") => "user",
-        Some("agent_message") => "assistant",
+    let item = payload.get("item");
+    let kind = |value: &Value| value.get("type").and_then(Value::as_str).map(str::to_owned);
+    let (role, text) = match (kind(payload).as_deref(), item.and_then(kind).as_deref()) {
+        (Some("user_message"), _) => ("user", payload.get("message")?.as_str()?.to_owned()),
+        (Some("agent_message"), _) => ("assistant", payload.get("message")?.as_str()?.to_owned()),
+        (Some("item_completed"), Some(message @ ("UserMessage" | "AgentMessage"))) => {
+            let parts: Vec<&str> = item?
+                .get("content")?
+                .as_array()?
+                .iter()
+                .filter_map(|part| part.get("text")?.as_str())
+                .collect();
+            let role = if message == "UserMessage" {
+                "user"
+            } else {
+                "assistant"
+            };
+            (role, parts.join("\n"))
+        }
         _ => return None,
     };
-    let text = strip_reminders(payload.get("message")?.as_str()?)
-        .trim()
-        .to_string();
+    let text = strip_reminders(&text).trim().to_string();
     if !is_storable(&text) {
         return None;
     }
@@ -498,8 +518,10 @@ fn parse_codex(line: &Value, state: &FileState) -> Option<Event> {
         host_event_id: line
             .get("id")
             .or_else(|| payload.get("id"))
+            .or_else(|| item?.get("id"))
             .and_then(Value::as_str)
             .map(str::to_string),
+        said_at: timestamp(line),
     })
 }
 
@@ -1019,6 +1041,8 @@ pub fn export_cursors(dir: &Path) -> Result<Vec<u8>> {
         read_rows(&db, &mut state)?;
     }
     state.version = STATE_VERSION;
+    // A restore gives the file a new time. Sessions after this one are new to it.
+    state.heartbeat_at = std::fs::metadata(&path)?.modified().ok().map(Into::into);
     Ok(serde_json::to_vec(&state)?)
 }
 
@@ -1121,6 +1145,7 @@ async fn post_event(client: &reqwest::Client, base_url: &str, event: &Event) -> 
             adapter_version: Some(env!("CARGO_PKG_VERSION").to_string()),
             role: Some(event.role.to_string()),
             event_id: Some(event.event_id.clone()),
+            said_at: event.said_at,
             source_ids: event.host_event_id.clone().into_iter().collect(),
             sequence: Some(index as i64 + 1),
             total: Some(total),
@@ -1219,6 +1244,16 @@ fn initial_cursor(
     started: std::time::SystemTime,
     initial: bool,
 ) -> Result<FileState> {
+    // A renamed file goes on where it was read under its old name.
+    let meta = path.metadata()?;
+    if let Some((_, moved)) = files.iter().find(|(old, file)| {
+        file.checkpoint
+            .as_ref()
+            .is_some_and(|mark| mark.same_file(&meta))
+            && !Path::new(old).exists()
+    }) {
+        return Ok(moved.clone());
+    }
     let mut entry = FileState::for_path(path);
     if !new_session(path, started, initial) {
         // A partially written final line must be read when it is completed.
@@ -1464,19 +1499,22 @@ impl Reporter {
         }
         let mut reporter = Self {
             watcher: watcher.ok(),
-            missing: roots.to_vec(),
+            missing: Vec::new(),
             reported,
             wake,
         };
-        reporter.attach();
+        reporter.attach(roots);
         reporter
     }
 
-    /// Watch roots that exist by now. An agent may be installed later.
-    fn attach(&mut self) {
+    /// Watch the roots that exist by now, also the ones watched before: a root that
+    /// was deleted and made again is another folder, and an earlier walk may have
+    /// run into the limit of watches. A listing follows, so nothing gets lost.
+    fn attach(&mut self, roots: &[PathBuf]) {
         let Some(watcher) = &mut self.watcher else {
             return;
         };
+        self.missing = roots.to_vec();
         self.missing.retain(|root| {
             if !root.exists() {
                 return true;
@@ -1489,6 +1527,16 @@ impl Reporter {
                 }
             }
         });
+    }
+
+    /// A deleted root takes its watch along. Listings are frequent again from the
+    /// moment it is back until it is attached.
+    fn note_missing(&mut self, roots: &[PathBuf]) {
+        for root in roots {
+            if !root.exists() && !self.missing.contains(root) {
+                self.missing.push(root.clone());
+            }
+        }
     }
 
     /// Every existing root reports its changes.
@@ -1529,9 +1577,14 @@ pub async fn run(
     }
 
     let _lock = crate::acquire_watch_lock(state_dir)?;
-    let started = std::time::SystemTime::now();
     crate::secure_data_dir(state_dir)?;
     let state_path = state_dir.join(STATE_FILE);
+    // Every pass touches the state file. A session that began after the last pass of
+    // the previous run is new, not history from before the installation.
+    let mut started = std::time::SystemTime::now();
+    if let Ok(last_pass) = std::fs::metadata(&state_path).and_then(|meta| meta.modified()) {
+        started = started.min(last_pass - FULL_SCAN);
+    }
     if !state_path.exists() {
         anyhow::ensure!(
             !state_dir.join(CURSOR_DB).exists(),
@@ -1546,6 +1599,9 @@ pub async fn run(
         )?;
     }
     let mut state = load_state(&state_path)?;
+    if let Some(exported) = state.heartbeat_at {
+        started = started.min(std::time::SystemTime::from(exported) - FULL_SCAN);
+    }
     let migrating = state.version != ROW_STATE_VERSION;
     let mut db = if migrating {
         let path = state_dir.join(CURSOR_DB);
@@ -1594,10 +1650,17 @@ pub async fn run(
     // Attach before the first listing, so nothing can change unnoticed between.
     let mut reporter = (!once).then(|| Reporter::new(&roots));
     let mut hot: BTreeSet<String> = BTreeSet::new();
+    // Files that moved on in the last pass: a large one is read in several passes.
+    let mut advanced: Vec<String> = Vec::new();
     let mut listed: Option<Instant> = None;
     let mut lost = false;
     let mut worked: Option<Instant> = None;
     loop {
+        // The clock was set back. New files would look older than this run.
+        let now = std::time::SystemTime::now();
+        if now < started {
+            started = now - FULL_SCAN;
+        }
         let mut reported = reporter.as_ref().map(Reporter::take).unwrap_or_default();
         lost |= reported.lost;
         // Cursors are stored under the name a listing gives. Only Linux is sure
@@ -1609,6 +1672,9 @@ pub async fn run(
                 .retain(|path| state.files.contains_key(&*path.to_string_lossy()));
             lost |= reported.paths.len() < before;
         }
+        if let Some(reporter) = &mut reporter {
+            reporter.note_missing(&roots);
+        }
         let every = if lost || !reporter.as_ref().is_some_and(Reporter::complete) {
             interval
         } else {
@@ -1618,12 +1684,13 @@ pub async fn run(
         let targets: Vec<PathBuf> = if full {
             lost = false;
             if let Some(reporter) = &mut reporter {
-                reporter.attach();
+                reporter.attach(&roots);
             }
             roots.clone()
         } else {
             hot.retain(|path| recently_modified(path));
             hot.iter()
+                .chain(&advanced)
                 .map(PathBuf::from)
                 .chain(reported.paths)
                 .collect()
@@ -1644,9 +1711,10 @@ pub async fn run(
         if !changed.is_empty() {
             // Stop on failure. Restart from committed positions, never from unsaved memory.
             write_rows(&mut db, changed.iter().map(|k| (k, &state.files[k])), false)?;
-            hot.extend(changed);
+            hot.extend(changed.iter().cloned());
             worked = Some(Instant::now());
         }
+        advanced = changed;
         if stored > 0 {
             state.last_stored_at = Some(Utc::now());
             save_header(&state_path, &state)?;
@@ -1709,7 +1777,7 @@ mod tests {
 
         std::fs::create_dir(&later)?;
         assert!(!reporter.complete(), "an unwatched root needs listing");
-        reporter.attach();
+        reporter.attach(&[root.clone(), later.clone()]);
         assert!(reporter.complete());
         std::fs::write(later.join("b.jsonl"), "one\n")?;
         assert!(next(&reporter).await.paths.contains(&later.join("b.jsonl")));
@@ -1892,6 +1960,21 @@ mod tests {
             assert_eq!(event.project(), "gizmo");
         }
 
+        // The form that Codex 0.161 and 0.162 write.
+        for (kind, part, role) in [
+            ("UserMessage", "text", "user"),
+            ("AgentMessage", "Text", "assistant"),
+        ] {
+            let line = json!({"timestamp":"2026-10-23T07:58:40.000Z","ordinal":7,"type":"event_msg",
+                "payload":{"type":"item_completed","thread_id":"codex-7","turn_id":"t","item":{
+                    "type":kind,"id":"item-1","content":[
+                        {"type":"local_image","path":"/tmp/a.png"},
+                        {"type":part,"text":BODY,"text_elements":[]}]}}});
+            let event = parse_line(&line.to_string(), &mut state).unwrap();
+            assert_eq!((event.role, event.text.as_str()), (role, BODY));
+            assert_eq!(event.host_event_id.as_deref(), Some("item-1"));
+        }
+
         let sidechain_header = json!({
             "type":"session_meta",
             "payload":{"id":"child","cwd":"/tmp/x","thread_source":{"sub_agent":{"parent_thread_id":"p"}}}
@@ -1920,6 +2003,9 @@ mod tests {
             json!({"type":"event_msg","payload":{"type":"developer_message","message":BODY}}),
             json!({"type":"event_msg","payload":{"type":"agent_reasoning","text":BODY}}),
             json!({"type":"response_item","payload":{"type":"function_call_output","output":BODY}}),
+            json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":BODY}]}}),
+            json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"Reasoning","id":"r","summary_text":[BODY]}}}),
+            json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"McpToolCall","id":"m","tool":BODY}}}),
             json!({"type":"event_msg","payload":{"type":"user_message","message":"","images":["data:image/png"]}}),
         ] {
             assert!(
@@ -2233,6 +2319,75 @@ mod tests {
         let portable = root.path().join("export.json");
         std::fs::write(&portable, export_cursors(&data)?)?;
         assert_eq!(load_state(&portable)?.files, recovered.files);
+        Ok(())
+    }
+
+    /// The watcher stops for every update. What begins in that time is new, and
+    /// so is what began after the backup that was restored.
+    #[tokio::test]
+    async fn sessions_that_began_while_the_watcher_was_off_are_read_from_the_start() -> Result<()> {
+        use axum::{Json, Router, routing::post};
+        let stored = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sink = stored.clone();
+        let app = Router::new().route(
+            "/add",
+            post(move |Json(body): Json<Value>| {
+                let text = body["text"].as_str().unwrap_or_default().to_owned();
+                sink.lock().unwrap().push(text);
+                async { Json(json!({"status":"succeeded"})) }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let dir = tempfile::tempdir()?;
+        let (data, sessions) = (dir.path().join("state"), dir.path().join("sessions"));
+        std::fs::create_dir(&sessions)?;
+        let paths = [sessions.to_string_lossy().into_owned()];
+        let age = |path: &Path, minutes: u64| -> Result<()> {
+            let at = std::time::SystemTime::now() - Duration::from_secs(minutes * 60);
+            std::fs::File::options()
+                .write(true)
+                .open(path)?
+                .set_modified(at)?;
+            Ok(())
+        };
+        let file = |name: &str| sessions.join(name);
+        let once = async |data: &Path| run(Some(&url), &paths, data, true, 5, false).await;
+
+        write_lines(
+            &file("before.jsonl"),
+            &[claude_line("user", "before the installation")],
+        );
+        age(&file("before.jsonl"), 60)?;
+        once(&data).await?;
+        assert!(stored.lock().unwrap().is_empty());
+
+        write_lines(
+            &file("off.jsonl"),
+            &[claude_line("user", "written while it was off")],
+        );
+        // An old archive copied in keeps its own time and stays out.
+        write_lines(
+            &file("archive.jsonl"),
+            &[claude_line("user", "an old archive")],
+        );
+        age(&file("archive.jsonl"), 60)?;
+        once(&data).await?;
+        assert_eq!(stored.lock().unwrap().len(), 1);
+        assert!(stored.lock().unwrap()[0].contains("while it was off"));
+
+        // Restore yesterday's export into a fresh folder, whose files are new.
+        let restored = dir.path().join("restored");
+        std::fs::create_dir(&restored)?;
+        std::fs::write(restored.join(STATE_FILE), export_cursors(&data)?)?;
+        write_lines(
+            &file("later.jsonl"),
+            &[claude_line("user", "after the backup")],
+        );
+        once(&restored).await?;
+        assert_eq!(stored.lock().unwrap().len(), 2);
         Ok(())
     }
 

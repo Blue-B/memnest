@@ -139,6 +139,10 @@ pub struct Metadata {
     pub tool: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_id: Option<String>,
+    /// When a captured turn was said. It becomes the record's date and is not
+    /// stored a second time in the metadata.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sequence: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

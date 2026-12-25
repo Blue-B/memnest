@@ -49,6 +49,6 @@ Running an import twice is safe. Messages that are already stored are skipped, a
 ## Good to know
 
 - Only visible messages are imported, without reasoning, tool output or images.
-- A record gets the date of the import, not of the conversation.
+- Records keep the date of the conversation. Version 0.8.1 and older used the date of the import.
 - Import a file from where the agent wrote it. A copy in another place counts as a different conversation and is stored a second time.
 - The running watcher is not affected.
