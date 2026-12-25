@@ -4,7 +4,7 @@
 
 All notable changes to the `memnest` Rust engine are recorded here.
 
-## [Unreleased]
+## [0.8.1] - 2026-12-26
 
 ### Changed
 

@@ -103,7 +103,7 @@ cargo build --release
 scripts/setup.sh --user --bin target/release/memnest
 ```
 
-**A specific version.** Set `VERSION=v0.8.0` before `bash`, or `$env:MEMNEST_VERSION` on Windows.
+**A specific version.** Set `VERSION=v0.8.1` before `bash`, or `$env:MEMNEST_VERSION` on Windows.
 
 **Another port.** `MEMNEST_PORT=3222 scripts/setup.sh …` on Linux and macOS. On Windows:
 

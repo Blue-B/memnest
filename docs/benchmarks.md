@@ -47,7 +47,7 @@ Measured on 25 December 2026. Each cell shows how often the right conversation c
 
 - **Data:** 488 English passages from [Belebele](https://huggingface.co/datasets/facebook/belebele), asked in English and in Korean, and 2,000 Korean passages from [Ko-StrategyQA](https://huggingface.co/datasets/taeminlee/Ko-StrategyQA). Every passage became one Claude Code session file, and every tool imported the same files.
 - **Questions:** 300 per column, sent as they are through each tool's MCP server, or `/search` for memnest. Agents often send a few keywords instead of a sentence, which helps the tools that match words.
-- **Versions:** MemPalace 3.12.1, Atuin 18.29.0, deja-vu 0.26.3, and memnest after 0.8.0 with the fix for questions in another language. In an earlier run 0.8.0 itself put the right passage first for 28% of the Korean questions about English text, and 66% with the fix.
+- **Versions:** MemPalace 3.12.1, Atuin 18.29.0, deja-vu 0.26.3, and memnest 0.8.1. In an earlier run 0.8.0 put the right passage first for 28% of the Korean questions about English text, and 0.8.1 for 66%.
 - **Not measured:** claude-mem, Mem0 and Hindsight. They send conversations to a model first, so the result depends on that model.
 
 Memory was measured with the 488 English sessions stored and ten MCP sessions that had each searched once. It counts shared pages once. memnest peaked at 0.88 GB during ten searches at the same moment, held 0.64 GB afterwards, and 0.05 GB once it had released the model, which happens after 15 idle minutes. MemPalace can also run as one shared server, which was not measured. Tools that match words import much faster. The 2,000 Korean sessions took memnest 11 minutes, MemPalace 8 (15 with the multilingual model), Atuin 3 seconds and deja-vu 8.
