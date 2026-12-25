@@ -4,6 +4,30 @@
 
 All notable changes to the `memnest` Rust engine are recorded here.
 
+## [0.8.0] - 2026-12-25
+
+### Added
+
+- `memnest search` finds past Claude Code, Codex and pi conversations by reading their transcript files. It needs no service, model or API key. `--saved` searches the running service by meaning, and `--demo` tries built-in samples.
+- A daily backup. The service writes one per UTC day to `<data-dir>.backups` with the database compressed, checks it, and keeps only the newest. It contains the vault key and is on the same disk. Uninstalling with `--remove-data` deletes it too. See [operations](../docs/operations.md#daily-backup).
+- `memnest dedupe` counts conversation turns that 0.7.0 and earlier stored twice. With `--apply` it moves them to the trash. On one real store it found 21,932 copies among 82,000 memories.
+
+### Changed
+
+- Search compares the question with every vector in scope instead of using an approximate graph that could miss the nearest ones. Age, importance and kind now weigh less, so an older memory that fits the question is not pushed down as far. On 42 questions about saved memories in one real store, the right memory was among the first 3 results for 29 instead of 15 (current folder scope).
+- Category, saved-only and newest-first requests filter before candidates are cut, so a match is no longer hidden behind many conversation turns.
+- Search in the current folder's workspace no longer decodes every stored vector from SQLite when that workspace is a large part of the store. On a store with 83,000 memories the median fell from about 1.7 s to under 0.1 s. On a small store (5,882 memories) a search takes about 20 ms longer than before.
+- The model's weights are mapped from the model file instead of copied. Right after loading, the server held 1.04 GB instead of 1.77 GB, and the first search after the model was released took 1.9 s instead of 3.3 s. The first load writes a small `model.onnx` that points into the original, now named `model.original.onnx`. Older versions can open it.
+- Listing the newest task cards no longer waits for the embedding model, so the list at session start does not time out after an idle period.
+
+### Fixed
+
+- The watcher missed the first message of a conversation that began while it was running, and every new turn of a forked pi session.
+- Conversations could be stored twice: a transcript that was rewritten or truncated, and Claude Code's copy of a conversation held in pi.
+- A restart with a few unindexed changes rebuilt the whole vector index. It now applies only those changes.
+- SQLite settings applied to the first pooled connection only and were lost when the pool replaced it.
+- Korean password labels (`비밀번호`, `비번`, `암호`) followed by a value with a digit or symbol are now redacted before storage.
+
 ## [0.7.0] - 2026-12-11
 
 ### Removed

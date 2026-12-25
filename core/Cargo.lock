@@ -1767,7 +1767,7 @@ dependencies = [
 
 [[package]]
 name = "memnest"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -1800,6 +1800,7 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "walkdir",
+ "zstd",
 ]
 
 [[package]]

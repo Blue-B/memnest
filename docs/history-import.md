@@ -2,18 +2,15 @@
 
 [English](history-import.md) | [한국어](history-import.ko.md)
 
-## Problem and implementation plan
+## Search or import
 
-The normal watcher follows newly discovered files from their end. A tracked
-file's cursor therefore does **not** prove that its earlier conversation was
-stored. Previously `watch --backfill --once` reused that cursor and could finish
-successfully without importing that historical prefix. It also stopped after
-one bounded read cycle, even when the file had more history.
+To look something up without saving it, use `memnest search --path /absolute/path/session.jsonl event_id`.
+This reads the original file, not the service database or its deletion history.
+To include old conversations in the service's hybrid search, preview and import them below.
 
-Keep continuous capture unchanged. Make explicit one-shot import independent of
-its cursor, and reuse the existing parser, redaction, event identity, `/add`,
-indexing and deletion tombstones. No new memory schema, ranking algorithm,
-dependency or generative model is needed.
+By default the watcher skips complete lines already present in untracked files at startup.
+It follows tracked files from their saved positions and reads new sessions from the first turn.
+On filesystems without birth times, the initial scan sets the baseline. A cursor is **not** proof of complete history.
 
 ## Preview, then import
 
@@ -51,8 +48,7 @@ source from the beginning: stable event IDs make that retry idempotent.
 
 ## Boundaries
 
-- Normal `watch` and continuous `watch --backfill` keep their existing behavior.
-  The latter reads **newly discovered** files from the start and resumes tracked
+- Continuous `watch --backfill` reads untracked files from the start even at startup and resumes tracked
   ones; use `--once --backfill` for an explicit complete replay.
 - This is not an automatic import of all historical files. The operator selects
   the sources and service (`--url`, or the existing service URL default).

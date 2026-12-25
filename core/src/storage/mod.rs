@@ -2,11 +2,12 @@ use crate::models::*;
 use crate::workspace::WorkspaceIdentity;
 use anyhow::Result;
 use chrono::Utc;
-use half::f16;
+use half::{f16, slice::HalfFloatSliceExt};
 use r2d2::Pool;
 use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use serde_json;
+use std::collections::HashSet;
 use std::path::Path;
 
 /// Seeded collection metadata. INSERT OR IGNORE preserves later user edits.
@@ -62,20 +63,40 @@ pub struct Database {
     pool: Pool<SqliteConnectionManager>,
 }
 
+/// One eligibility set for keyword and vector retrieval. Missing vectors are still text-searchable.
+#[derive(Default)]
+pub(crate) struct SearchPool {
+    pub ids: Vec<String>,
+    pub vectors: Vec<(String, f32)>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct SearchFilter<'a> {
+    pub projects: Option<&'a [String]>,
+    pub durable_only: bool,
+    pub category: Option<&'a str>,
+    pub exclude_reserved: bool,
+    pub exclude_cards: bool,
+    pub recent_match: Option<&'a (dyn Fn(&str) -> bool + Sync)>,
+    pub semantic_cutoff: Option<f32>,
+}
+
 impl Database {
     pub async fn new(data_dir: &Path) -> Result<Self> {
         std::fs::create_dir_all(data_dir)?;
         let db_path = data_dir.join("memory.db");
-        let manager = SqliteConnectionManager::file(&db_path);
+        // Per connection: the pool replaces connections after a while, and a setting
+        // made on the first one alone is lost with it. `synchronous` keeps SQLite's
+        // FULL default, so a saved memory survives a power loss.
+        let manager = SqliteConnectionManager::file(&db_path).with_init(|conn| {
+            conn.execute_batch("PRAGMA temp_store = MEMORY; PRAGMA mmap_size = 30000000000;")
+        });
         let pool = Pool::new(manager)?;
         let conn = pool.get()?;
 
         conn.execute_batch(
             r#"
             PRAGMA journal_mode = WAL;
-            PRAGMA synchronous = NORMAL;
-            PRAGMA temp_store = MEMORY;
-            PRAGMA mmap_size = 30000000000;
 
             CREATE TABLE IF NOT EXISTS access_events (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -505,6 +526,18 @@ impl Database {
         Ok(chunks)
     }
 
+    /// First lines only, so an exact card lookup need not read bodies or embeddings.
+    pub(crate) fn project_headers(&self, project: &str) -> Result<Vec<(String, String, String)>> {
+        let conn = self.pool.get()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, substr(document, 1, instr(document || char(10), char(10)) - 1), updated_at
+             FROM chunks WHERE project = ?1 AND COALESCE(json_extract(metadata, '$.sensitive'), 0) = 0
+             ORDER BY updated_at DESC, id DESC",
+        )?;
+        let rows = stmt.query_map([project], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Saved memories of one project marked as the user's rule or preference,
     /// newest first. Filtered in SQL so transcript rows cannot crowd them out.
     pub fn get_rule_chunks(&self, project: &str, limit: usize) -> Result<Vec<MemoryChunk>> {
@@ -603,25 +636,157 @@ impl Database {
         Ok(changed > 0)
     }
 
-    pub fn get_chunks_by_projects(&self, projects: &[String]) -> Result<Vec<MemoryChunk>> {
-        if projects.is_empty() {
+    /// Apply metadata constraints once, before either retriever takes its top hits.
+    pub(crate) fn search_pool(
+        &self,
+        filter: SearchFilter<'_>,
+        query: Option<&[f32]>,
+        limit: usize,
+    ) -> Result<SearchPool> {
+        let columns = if filter.recent_match.is_some() {
+            "id, embedding, updated_at, document"
+        } else {
+            "id, embedding"
+        };
+        let mut sql = format!("SELECT {columns} FROM chunks WHERE {VISIBLE_CHUNKS_SQL}");
+        let mut args = Vec::new();
+        if let Some(projects) = filter.projects {
+            if projects.is_empty() {
+                return Ok(SearchPool::default());
+            }
+            sql.push_str(&format!(
+                " AND project IN ({})",
+                vec!["?"; projects.len()].join(",")
+            ));
+            args.extend(projects.iter().map(String::as_str));
+        }
+        if filter.durable_only {
+            sql.push_str(
+                " AND json_extract(metadata, '$.chunk_type') IN ('manual', 'consolidated')",
+            );
+        }
+        if let Some(category) = filter.category {
+            sql.push_str(" AND COALESCE(json_extract(metadata, '$.category'), 'general') = ?");
+            args.push(category);
+        }
+        if filter.exclude_reserved {
+            sql.push_str(" AND project NOT IN ('root', 'default', 'global')");
+        }
+        if filter.exclude_cards {
+            sql.push_str(" AND project NOT IN ('task-cards', 'task-cards-done')");
+        }
+        sql.push_str(" AND COALESCE(json_extract(metadata, '$.sensitive'), 0) = 0");
+        let conn = self.pool.get()?;
+        let mut stmt = conn.prepare(&sql)?;
+        let mut rows = stmt.query(params_from_iter(args))?;
+        let mut pool = SearchPool::default();
+        let mut recent = Vec::new();
+        while let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            let mut semantic = false;
+            if let Some(query) = query
+                && let Some(bytes) = row.get_ref(1)?.as_blob_or_null()?
+                && let Some(vector) = decode_embedding(bytes)?
+                && let Some(distance) = crate::similarity::distance(query, &vector)
+            {
+                semantic = filter
+                    .semantic_cutoff
+                    .is_some_and(|cutoff| distance <= cutoff);
+                pool.vectors.push((id.clone(), distance));
+            }
+            if let Some(matches) = filter.recent_match {
+                let word_hit = matches(row.get_ref(3)?.as_str()?);
+                if word_hit || semantic {
+                    recent.push((row.get::<_, String>(2)?, id, word_hit));
+                }
+            } else {
+                pool.ids.push(id);
+            }
+        }
+        crate::similarity::keep_nearest(&mut pool.vectors, limit);
+        if filter.recent_match.is_some() {
+            // Keep all possible word matches and the newest semantic fallbacks.
+            // Sorting just timestamps and IDs avoids sorting the embedding blobs.
+            recent.sort_unstable_by(|a, b| b.cmp(a));
+            let mut fallbacks = 0;
+            for (_, id, word_hit) in recent {
+                if !word_hit {
+                    fallbacks += 1;
+                    if fallbacks > limit {
+                        continue;
+                    }
+                }
+                pool.ids.push(id);
+            }
+        }
+        Ok(pool)
+    }
+
+    /// Exact nearest chunks to `query` by cosine distance, closest first. Reads ids
+    /// and embeddings only: loading whole records made a search in a large
+    /// workspace take over a second.
+    pub fn nearest_chunks(
+        &self,
+        projects: &[String],
+        query: &[f32],
+        limit: usize,
+    ) -> Result<Vec<(String, f32)>> {
+        if projects.is_empty() || limit == 0 || query.is_empty() {
             return Ok(Vec::new());
         }
         let conn = self.pool.get()?;
-        let placeholders = std::iter::repeat_n("?", projects.len())
-            .collect::<Vec<_>>()
-            .join(",");
         let sql = format!(
-            "SELECT id, project, document, embedding, metadata, created_at, updated_at
-             FROM chunks WHERE project IN ({placeholders}) ORDER BY created_at DESC"
+            "SELECT id, embedding FROM chunks WHERE project IN ({})",
+            vec!["?"; projects.len()].join(",")
         );
         let mut stmt = conn.prepare(&sql)?;
         let mut rows = stmt.query(params_from_iter(projects.iter()))?;
-        let mut chunks = Vec::new();
+        let mut nearest: Vec<(String, f32)> = Vec::new();
         while let Some(row) = rows.next()? {
-            chunks.push(self.row_to_chunk(row)?);
+            let Some(bytes) = row.get_ref(1)?.as_blob_or_null()? else {
+                continue;
+            };
+            if let Some(vector) = decode_embedding(bytes)?
+                && let Some(distance) = crate::similarity::distance(query, &vector)
+            {
+                nearest.push((row.get(0)?, distance));
+            }
         }
-        Ok(chunks)
+        crate::similarity::keep_nearest(&mut nearest, limit);
+        Ok(nearest)
+    }
+
+    /// Whether `projects` hold at least `rows` memories. Counts index entries only.
+    pub(crate) fn has_rows(&self, projects: &[String], rows: usize) -> Result<bool> {
+        let conn = self.pool.get()?;
+        let sql = format!(
+            "SELECT COUNT(*) FROM (SELECT 1 FROM chunks WHERE project IN ({}) LIMIT {rows})",
+            vec!["?"; projects.len()].join(",")
+        );
+        let found: i64 = conn.query_row(&sql, params_from_iter(projects), |row| row.get(0))?;
+        Ok(found as usize >= rows)
+    }
+
+    /// Those of `ids` that are stored in one of `projects`.
+    pub(crate) fn ids_in_projects(
+        &self,
+        ids: &[&str],
+        projects: &[String],
+    ) -> Result<HashSet<String>> {
+        let conn = self.pool.get()?;
+        // `+` keeps SQLite on the few ids instead of the whole project.
+        let sql = format!(
+            "SELECT id FROM chunks WHERE id IN ({}) AND +project IN ({})",
+            vec!["?"; ids.len()].join(","),
+            vec!["?"; projects.len()].join(",")
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let args = ids
+            .iter()
+            .copied()
+            .chain(projects.iter().map(String::as_str));
+        let found = stmt.query_map(params_from_iter(args), |row| row.get(0))?;
+        Ok(found.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn get_all_chunks(&self, limit: usize) -> Result<Vec<MemoryChunk>> {
@@ -671,12 +836,16 @@ impl Database {
                 |row| row.get(0),
             )
             .optional()?;
-        let pending: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM index_queue LIMIT 1)",
-            [],
-            |row| row.get(0),
-        )?;
-        Ok(!matches!(version.as_deref(), Some("1" | "1+vector-delta")) || pending)
+        // A valid checkpoint plus its two replay journals is recoverable.
+        Ok(!matches!(version.as_deref(), Some("1" | "1+vector-delta")))
+    }
+
+    pub fn begin_index_rebuild(&self) -> Result<()> {
+        // A crash between the two index swaps must retry even a forced rebuild.
+        self.pool
+            .get()?
+            .execute("DELETE FROM index_meta WHERE key = 'schema_version'", [])?;
+        Ok(())
     }
 
     pub fn complete_index_ops(&self, completed: &[(String, i64)]) -> Result<()> {
@@ -812,11 +981,8 @@ impl Database {
     pub fn canonical_chunk_id(&self, id: &str) -> Result<String> {
         let conn = self.pool.get()?;
         Ok(conn
-            .query_row(
-                "SELECT canonical_id FROM memory_aliases WHERE alias_id = ?1",
-                params![id],
-                |row| row.get(0),
-            )
+            .prepare_cached("SELECT canonical_id FROM memory_aliases WHERE alias_id = ?1")?
+            .query_row(params![id], |row| row.get(0))
             .optional()?
             .unwrap_or_else(|| id.to_string()))
     }
@@ -824,7 +990,7 @@ impl Database {
     pub fn get_chunk(&self, id: &str) -> Result<Option<MemoryChunk>> {
         let canonical_id = self.canonical_chunk_id(id)?;
         let conn = self.pool.get()?;
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT id, project, document, embedding, metadata, created_at, updated_at
              FROM chunks WHERE id = ?1",
         )?;
@@ -885,9 +1051,12 @@ impl Database {
     }
 
     /// The transcript sessions the given memories were captured in (saved
-    /// memories have none). Reads metadata fields only, never documents or
-    /// embeddings.
-    pub fn transcript_sessions_of(&self, ids: &[String]) -> Result<Vec<TranscriptSession>> {
+    /// memories have none), each with the stored `created_at` of that memory.
+    /// Reads metadata fields only, never documents or embeddings.
+    pub fn transcript_sessions_of(
+        &self,
+        ids: &[String],
+    ) -> Result<Vec<(TranscriptSession, String)>> {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
@@ -897,7 +1066,7 @@ impl Database {
             .join(",");
         let sql = format!(
             "SELECT project, json_extract(metadata, '$.session_id'),
-                json_extract(metadata, '$.source'), json_extract(metadata, '$.cwd')
+                json_extract(metadata, '$.source'), json_extract(metadata, '$.cwd'), created_at
              FROM chunks WHERE id IN ({placeholders})"
         );
         let mut stmt = conn.prepare(&sql)?;
@@ -914,19 +1083,27 @@ impl Database {
                 source.as_deref(),
                 cwd.as_deref(),
             ) {
-                sessions.push(session);
+                sessions.push((session, row.get(4)?));
             }
         }
         Ok(sessions)
     }
 
-    /// Ids of one transcript session's turns, oldest first (the order
-    /// `transcript_neighbors` walks). Ids only.
-    pub fn transcript_session_turn_ids(&self, session: &TranscriptSession) -> Result<Vec<String>> {
+    /// Ids of one transcript session's turns created from `first` to `last`,
+    /// oldest first (the order `transcript_neighbors` walks). Ids only.
+    pub fn transcript_session_turn_ids(
+        &self,
+        session: &TranscriptSession,
+        first: &str,
+        last: &str,
+    ) -> Result<Vec<String>> {
         let conn = self.pool.get()?;
-        let mut stmt = conn.prepare(
-            "SELECT id FROM chunks WHERE project = ?1
+        // `+` keeps SQLite on the session index: the time range only saves
+        // parsing the metadata of the other turns.
+        let mut stmt = conn.prepare_cached(
+            "SELECT id FROM chunks WHERE +project = ?1
             AND json_extract(metadata, '$.session_id') = ?2
+            AND +created_at BETWEEN ?5 AND ?6
             AND json_extract(metadata, '$.source') = ?3
             AND json_extract(metadata, '$.cwd') IS ?4
             ORDER BY created_at ASC, id ASC",
@@ -937,7 +1114,9 @@ impl Database {
                     session.project,
                     session.session_id,
                     session.source,
-                    session.cwd
+                    session.cwd,
+                    first,
+                    last
                 ],
                 |row| row.get::<_, String>(0),
             )?
@@ -1006,12 +1185,12 @@ impl Database {
             // SQLite also accepts date-only and numeric dates. Never widen
             // the prior RFC 3339 retention policy for destructive operations.
             let cutoff = chrono::DateTime::parse_from_rfc3339(cutoff)?;
-            if !chunk
+            if chunk
                 .metadata
                 .trashed_at
                 .as_deref()
                 .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-                .is_some_and(|at| at < cutoff)
+                .is_none_or(|at| at >= cutoff)
             {
                 return Ok(false);
             }
@@ -1338,12 +1517,12 @@ fn decode_embedding(bytes: &[u8]) -> Result<Option<Vec<f32>>> {
 
     if bytes.starts_with(b"F16\0") {
         let payload = &bytes[4..];
-        let mut vector = Vec::with_capacity(payload.len() / 2);
-        for chunk in payload.chunks_exact(2) {
-            let bits = u16::from_le_bytes(chunk.try_into()?);
-            vector.push(f16::from_bits(bits).to_f32());
-        }
-        return Ok(Some(vector));
+        let half: Vec<f16> = payload
+            .chunks_exact(2)
+            .map(|pair| f16::from_le_bytes([pair[0], pair[1]]))
+            .collect();
+        // Converts eight values per instruction where the CPU can.
+        return Ok(Some(half.to_f32_vec()));
     }
 
     let mut vector = Vec::with_capacity(bytes.len() / 4);
@@ -1407,6 +1586,46 @@ mod tests {
             created_at: now,
             updated_at: now,
         }
+    }
+
+    #[tokio::test]
+    async fn every_pooled_connection_gets_the_settings() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let db = Database::new(temp.path()).await?;
+        let held = [db.pool.get()?, db.pool.get()?, db.pool.get()?];
+        for conn in &held {
+            let read = |name: &str| conn.pragma_query_value(None, name, |row| row.get::<_, i64>(0));
+            assert!(read("mmap_size")? > 0);
+            assert_eq!(read("temp_store")?, 2, "MEMORY");
+            assert_eq!(read("synchronous")?, 2, "FULL");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn nearest_chunks_skips_unusable_vectors_and_other_projects() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Database::new(dir.path()).await?;
+        let mut hit = sample_chunk("p", "in scope", Importance::Log);
+        hit.embedding = Some(vec![0.8, 0.6]);
+        db.insert_chunk(&hit)?;
+        for (project, embedding) in [
+            ("elsewhere", Some(vec![1.0, 0.0])),
+            ("p", None),
+            ("p", Some(vec![1.0])),
+            ("p", Some(vec![0.0, 0.0])),
+        ] {
+            let mut chunk = sample_chunk(project, "not a match", Importance::Log);
+            chunk.embedding = embedding;
+            db.insert_chunk(&chunk)?;
+        }
+        let projects = ["p".to_string()];
+        let result = db.nearest_chunks(&projects, &[1.0, 0.0], 10)?;
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].0, hit.id);
+        assert!((result[0].1 - 0.2).abs() < 0.001);
+        assert!(db.nearest_chunks(&projects, &[0.0, 0.0], 10)?.is_empty());
+        Ok(())
     }
 
     #[tokio::test]
@@ -1507,10 +1726,13 @@ mod tests {
     async fn chunk_mutations_queue_derived_index_work_transactionally() {
         let dir = tempfile::tempdir().unwrap();
         let db = Database::new(dir.path()).await.unwrap();
+        assert!(db.index_rebuild_required().unwrap());
+        db.complete_index_rebuild().unwrap();
         let mut chunk = sample_chunk("project", "queued index work", Importance::Knowledge);
         let id = chunk.id.clone();
 
         db.insert_chunk(&chunk).unwrap();
+        assert!(!db.index_rebuild_required().unwrap());
         let first = db.pending_index_ops().unwrap();
         assert_eq!(first, vec![(id.clone(), "upsert".to_string(), 1)]);
 
@@ -1523,10 +1745,14 @@ mod tests {
         );
         db.complete_index_ops(&[(id.clone(), 2)]).unwrap();
         assert!(db.pending_index_ops().unwrap().is_empty());
+        assert!(!db.index_rebuild_required().unwrap());
+        db.begin_index_rebuild().unwrap();
+        assert!(db.index_rebuild_required().unwrap());
         db.complete_index_rebuild().unwrap();
         assert!(!db.index_rebuild_required().unwrap());
 
         assert!(db.delete_chunk(&id).unwrap());
+        assert!(!db.index_rebuild_required().unwrap());
         assert_eq!(
             db.pending_index_ops().unwrap(),
             vec![(id, "delete".to_string(), 1)]
@@ -1833,7 +2059,10 @@ mod tests {
         let old = "2000-01-01T00:00:00Z";
         let cutoff = "2000-02-01T00:00:00Z";
         db.trash_chunk(&chunk.id, old)?;
-        assert_eq!(db.expired_trash_ids(cutoff)?, [chunk.id.clone()]);
+        assert_eq!(
+            db.expired_trash_ids(cutoff)?,
+            std::slice::from_ref(&chunk.id)
+        );
         db.restore_chunk(&chunk.id)?;
         assert!(!db.delete_expired_trash(&chunk.id, cutoff, |_| panic!("archived restored row"))?);
         assert_eq!(db.get_chunk(&chunk.id)?.unwrap().project, "p");

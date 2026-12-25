@@ -42,6 +42,13 @@ static KV_PATTERNS: Lazy<Vec<Regex>> = Lazy::new(|| {
     ]
 });
 
+// Masking is permanent, so only a value that looks like a password is masked: ASCII
+// with a digit or symbol ("비밀번호는 90일마다 바꾼다" is prose, not a disclosure).
+// shortcut: all-Korean or letters-only passwords are missed; the vault is the place for those.
+static KOREAN_PASSWORD: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r#"\b((?:비밀번호|비번|암호)(?:["']?[ \t]*[:=][ \t]*|[은는][ \t]+)["']?)([!-~]{4,}?)(["',;.]*(?:이야|야|이에요|예요|입니다|임)?["',;.!?]*(?:\s|$|[}\])]))"#).unwrap()
+});
+
 static BEARER_PATTERN: Lazy<Regex> =
     Lazy::new(|| Regex::new(r#"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{16,}"#).unwrap());
 
@@ -66,6 +73,18 @@ pub fn redact_text(input: &str) -> String {
         // Keep the key visible, mask the value only.
         output = pattern.replace_all(&output, "$1: [REDACTED]").to_string();
     }
+    output = KOREAN_PASSWORD
+        .replace_all(&output, |caps: &regex::Captures<'_>| {
+            let secret = caps[2]
+                .bytes()
+                .any(|b| b.is_ascii_digit() || b"!@#$%^&*+~?".contains(&b));
+            if secret && !caps[2].contains("[REDACTED]") {
+                format!("{}[REDACTED]{}", &caps[1], &caps[3])
+            } else {
+                caps[0].to_string()
+            }
+        })
+        .into_owned();
     output = BEARER_PATTERN
         .replace_all(&output, "Bearer [REDACTED]")
         .to_string();
@@ -94,6 +113,70 @@ mod tests {
         assert!(!redacted.contains("abcdefghijklmnopqrstuvwxyz"));
         // KV pattern catches password: VALUE
         assert!(!redacted.contains("hunterhunter"));
+    }
+
+    #[test]
+    fn redacts_korean_password_assignments_and_disclosures() {
+        for (input, expected) in [
+            ("비밀번호: example98765", "비밀번호: [REDACTED]"),
+            ("암호=example98765", "암호=[REDACTED]"),
+            ("비번은 0731 입니다", "비번은 [REDACTED] 입니다"),
+            ("비번은 example!98이야.", "비번은 [REDACTED]이야."),
+            ("비밀번호는 Mango!23", "비밀번호는 [REDACTED]"),
+            ("암호는 'Mango!23'", "암호는 '[REDACTED]'"),
+            (
+                r#"{"비밀번호": "example98765"}"#,
+                r#"{"비밀번호": "[REDACTED]"}"#,
+            ),
+            (
+                "비번: example12, 암호 = example34",
+                "비번: [REDACTED], 암호 = [REDACTED]",
+            ),
+        ] {
+            assert_eq!(redact_text(input), expected, "{input}");
+            assert_eq!(redact_text(expected), expected, "repeat: {input}");
+        }
+    }
+
+    #[test]
+    fn preserves_korean_password_discussion() {
+        for input in [
+            "비밀번호를 바꿨다",
+            "비밀번호 변경 후 재로그인",
+            "비밀번호: 없음",
+            "비밀번호: 없음. 다음 단계로 이동",
+            "비번: 없어요!",
+            "암호는 설정했습니다.",
+            "암호=미설정",
+            "비번은 없다",
+            "비번은 자주 바꿔야 한다",
+            "비밀번호는 공유하지 마세요",
+            "비밀번호는 8자 이상이어야 합니다",
+            "비밀번호는 잊어버렸어요",
+            "암호는 설정하지 않았다",
+            "암호화 설정을 바꿨다",
+            "비밀번호:\n다음 항목을 확인한다",
+            "비밀번호는 [REDACTED]",
+            "비밀번호는 90일마다 바꾸라는 규칙을 폐기했다.",
+            "비밀번호는 12글자 이상으로 정해 주세요.",
+            "비밀번호는 8~16자 사이여야 합니다.",
+            "비밀번호는 2단계 인증과 함께 사용해야 합니다.",
+            "비밀번호는 영문·숫자·기호를 섞어서 만들어야 해요.",
+            "비밀번호는 재설정됨.",
+            "비번은 몰라.",
+            "암호는 뭐였지?",
+            "암호는 AES 방식으로 보호한다.",
+            "비밀번호는 Git에 올리면 안 돼요.",
+            "비밀번호는 SHA-256으로 저장하지 말자.",
+            "비밀번호는 \"설정 > 계정 > 보안\"에서 변경한다.",
+            "비밀번호: 확인 필요",
+            "비밀번호: 발급 후 바로 변경할 것.",
+            "암호: 설정 안 함",
+            "오늘 비번은 3조야.",
+            "다음 비번은 12월 25일이야.",
+        ] {
+            assert_eq!(redact_text(input), input);
+        }
     }
 
     #[test]

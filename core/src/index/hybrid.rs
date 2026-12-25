@@ -29,7 +29,8 @@ pub fn rrf_fusion(
     // Err through unwrap_or_default, but a panic inside the comparator takes
     // the process down instead. Every score is a sum of k/(k + rank) terms and
     // cannot be NaN for k > 0, so this only costs a different comparator.
-    results.sort_by(|a, b| b.1.total_cmp(&a.1));
+    // A tie must not let the randomized hash order decide an admission slot.
+    results.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     Ok(results)
 }
 
@@ -39,6 +40,18 @@ mod tests {
 
     fn list(ids: &[&str]) -> Vec<(String, f32)> {
         ids.iter().map(|id| (id.to_string(), 0.0)).collect()
+    }
+
+    #[test]
+    fn ties_have_a_repeatable_order() -> anyhow::Result<()> {
+        let vector = list(&["z", "y", "x", "w"]);
+        let text = list(&["a", "b", "c", "d"]);
+        let ids = rrf_fusion(&vector, &text, 10.0, 1.0)?;
+        assert_eq!(
+            ids.into_iter().map(|(id, _)| id).collect::<Vec<_>>(),
+            ["a", "z", "b", "y", "c", "x", "d", "w"]
+        );
+        Ok(())
     }
 
     #[test]

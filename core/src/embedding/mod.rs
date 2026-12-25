@@ -1,6 +1,9 @@
 use anyhow::{Context, Result, anyhow};
 use fastembed::{EmbeddingModel, InitOptions, TextEmbedding};
+use fs2::FileExt;
 use std::collections::HashMap;
+use std::fs::File;
+use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -205,11 +208,173 @@ fn init_model(model_name: &str, cache_dir: &Path) -> Result<TextEmbedding> {
     let opts = InitOptions::new(model)
         .with_cache_dir(cache_dir.to_path_buf())
         .with_show_download_progress(true);
-    TextEmbedding::try_new(opts).context(
+    let graph = cached_model_file(&opts.model_name, cache_dir);
+    if let Some(graph) = &graph
+        && let Err(error) = map_weights(graph)
+    {
+        tracing::warn!("loading the embedding model without mapped weights: {error:#}");
+    }
+    let mut loaded = TextEmbedding::try_new(opts.clone());
+    if let (Err(error), Some(graph)) = (&loaded, &graph) {
+        tracing::warn!("loading the original embedding model again: {error:#}");
+        // Fails when another process restored it first; load again either way.
+        let _ = restore_original(graph);
+        loaded = TextEmbedding::try_new(opts);
+    }
+    loaded.context(
         "failed to initialize embedding model. \
          If this is the first run, an internet connection is required to download the model. \
          If you are offline, run 'memnest' on a machine with internet first, then copy the model cache directory."
     )
+}
+
+/// The downloaded model as it sits next to the file that uses its weights.
+const ORIGINAL_MODEL: &str = "model.original.onnx";
+/// Smaller tensors stay in the graph file, where a separate mapping would not pay off.
+const MIN_MAPPED_BYTES: u64 = 64 * 1024;
+
+/// Where fastembed finds the model in `cache_dir`, if it has been downloaded there.
+fn cached_model_file(model: &EmbeddingModel, cache_dir: &Path) -> Option<PathBuf> {
+    let info = TextEmbedding::get_model_info(model).ok()?;
+    let repo = cache_dir.join(format!("models--{}", info.model_code.replace('/', "--")));
+    let revision = std::fs::read_to_string(repo.join("refs/main")).ok()?;
+    let file = repo.join("snapshots").join(revision).join(&info.model_file);
+    file.is_file().then_some(file)
+}
+
+/// Serializes the processes that swap the file at `graph`; the lock ends with the handle.
+fn lock_model(graph: &Path) -> Result<File> {
+    let lock = File::create(graph.with_extension("onnx.lock"))?;
+    FileExt::lock_exclusive(&lock)?;
+    Ok(lock)
+}
+
+/// ONNX Runtime copies weights stored inside the model file but maps weights the
+/// file only points to. Replace the model with a graph of about 1 MB that points
+/// into the original, kept beside it under a second name. No weight is rewritten.
+/// The rename is the only visible step, so a reader always finds a whole model.
+fn map_weights(graph: &Path) -> Result<()> {
+    if std::fs::metadata(graph)?.len() < MIN_MAPPED_BYTES {
+        return Ok(());
+    }
+    let _lock = lock_model(graph)?;
+    let started = Instant::now();
+    let mut model = BufReader::new(File::open(graph)?);
+    let end = model.get_ref().metadata()?.len();
+    let mut small = Vec::new();
+    // ModelProto.graph, GraphProto.initializer, TensorProto.raw_data
+    if !point_to_weights(&mut model, end, &[7, 5, 9], &mut small)? {
+        return Ok(());
+    }
+    drop(model);
+    let original = graph.with_file_name(ORIGINAL_MODEL);
+    if original.exists() {
+        std::fs::remove_file(&original)?;
+    }
+    std::fs::hard_link(graph.canonicalize()?, &original)?;
+    let partial = graph.with_extension("onnx.partial");
+    let mut file = File::create(&partial)?;
+    file.write_all(&small)?;
+    file.sync_all()?;
+    drop(file);
+    // The second name must be on disk before anything points to it.
+    #[cfg(unix)]
+    if let Some(dir) = graph.parent() {
+        File::open(dir)?.sync_all()?;
+    }
+    std::fs::rename(&partial, graph)?;
+    tracing::info!(
+        "embedding model weights set up for mapping in {:?}",
+        started.elapsed()
+    );
+    Ok(())
+}
+
+/// Undoes `map_weights`.
+fn restore_original(graph: &Path) -> Result<()> {
+    let _lock = lock_model(graph)?;
+    std::fs::rename(graph.with_file_name(ORIGINAL_MODEL), graph)?;
+    Ok(())
+}
+
+/// Copies the protobuf message that ends at `end`, following `path` down to the
+/// tensor bytes and writing a reference into `ORIGINAL_MODEL` for each large one.
+/// Returns whether there was any.
+fn point_to_weights(
+    model: &mut BufReader<File>,
+    end: u64,
+    path: &[u64],
+    out: &mut Vec<u8>,
+) -> Result<bool> {
+    let mut found = false;
+    loop {
+        let start = model.stream_position()?;
+        if start == end {
+            return Ok(found);
+        }
+        let key = read_varint(model)?;
+        let len = match key & 7 {
+            0 => read_varint(model).map(|_| 0)?,
+            1 => 8,
+            2 => read_varint(model)?,
+            5 => 4,
+            kind => anyhow::bail!("unexpected field type {kind} in the model file"),
+        };
+        let body = model.stream_position()?;
+        let next = body
+            .checked_add(len)
+            .filter(|next| *next <= end)
+            .context("the model file is cut short")?;
+        let on_path = key == path[0] << 3 | 2;
+        if on_path && path.len() > 1 {
+            let mut inner = Vec::new();
+            found |= point_to_weights(model, next, &path[1..], &mut inner)?;
+            write_bytes(out, path[0], &inner);
+        } else if on_path && len >= MIN_MAPPED_BYTES {
+            for (name, value) in [
+                ("location", ORIGINAL_MODEL.to_string()),
+                ("offset", body.to_string()),
+                ("length", len.to_string()),
+            ] {
+                // TensorProto.external_data, a list of StringStringEntryProto
+                let mut entry = Vec::new();
+                write_bytes(&mut entry, 1, name.as_bytes());
+                write_bytes(&mut entry, 2, value.as_bytes());
+                write_bytes(out, 13, &entry);
+            }
+            // TensorProto.data_location = EXTERNAL
+            out.extend([14 << 3, 1]);
+            model.seek(SeekFrom::Start(next))?;
+            found = true;
+        } else {
+            model.seek(SeekFrom::Start(start))?;
+            model.by_ref().take(next - start).read_to_end(out)?;
+        }
+    }
+}
+
+fn read_varint(input: &mut impl Read) -> Result<u64> {
+    let mut value = 0;
+    for shift in (0..64).step_by(7) {
+        let mut byte = [0];
+        input.read_exact(&mut byte)?;
+        value |= u64::from(byte[0] & 0x7f) << shift;
+        if byte[0] < 0x80 {
+            return Ok(value);
+        }
+    }
+    anyhow::bail!("bad number in the model file")
+}
+
+fn write_bytes(out: &mut Vec<u8>, field: u64, bytes: &[u8]) {
+    for mut value in [field << 3 | 2, bytes.len() as u64] {
+        while value >= 0x80 {
+            out.push(value as u8 | 0x80);
+            value >>= 7;
+        }
+        out.push(value as u8);
+    }
+    out.extend_from_slice(bytes);
 }
 
 fn parse_embedding_model(model_name: &str) -> Result<EmbeddingModel> {
@@ -244,6 +409,93 @@ fn parse_embedding_model(model_name: &str) -> Result<EmbeddingModel> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A model with one large and one small tensor, laid out as ONNX does.
+    fn tiny_model(fill: u8) -> Vec<u8> {
+        let mut graph = Vec::new();
+        for (name, len) in [("large", 100_000), ("small", 16)] {
+            let mut tensor = Vec::new();
+            write_bytes(&mut tensor, 8, name.as_bytes());
+            write_bytes(&mut tensor, 9, &vec![fill; len]);
+            write_bytes(&mut graph, 5, &tensor);
+        }
+        let mut model = vec![1 << 3, 8]; // ir_version
+        write_bytes(&mut model, 7, &graph);
+        model
+    }
+
+    #[test]
+    fn weights_are_replaced_by_references_into_the_untouched_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let graph = dir.path().join("model.onnx");
+        let original = dir.path().join(ORIGINAL_MODEL);
+        // The second round is a new model in place of an already split one.
+        for fill in [7, 9] {
+            // Left behind by a process that stopped before the rename.
+            std::fs::write(dir.path().join("model.onnx.partial"), b"half").unwrap();
+            std::fs::write(&graph, tiny_model(fill)).unwrap();
+            std::thread::scope(|scope| {
+                for _ in 0..8 {
+                    scope.spawn(|| map_weights(&graph).unwrap());
+                }
+            });
+            assert_eq!(std::fs::read(&original).unwrap(), tiny_model(fill));
+            let small = std::fs::read(&graph).unwrap();
+            assert!(small.len() < 300);
+            let text = String::from_utf8_lossy(&small);
+            assert!(text.contains(ORIGINAL_MODEL) && text.contains("100000"));
+            let offset = tiny_model(fill)
+                .windows(100)
+                .position(|bytes| bytes == [fill; 100])
+                .unwrap();
+            assert!(text.contains(&offset.to_string()));
+            // The small tensor stays inside.
+            assert!(small.windows(16).any(|bytes| bytes == [fill; 16]));
+            // Removed, because a write would go through to the original.
+            std::fs::remove_file(&graph).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_model_that_cannot_be_split_is_left_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let graph = dir.path().join("model.onnx");
+        let whole = tiny_model(7);
+        std::fs::write(&graph, &whole[..whole.len() - 1]).unwrap();
+        assert!(map_weights(&graph).is_err());
+        assert_eq!(std::fs::read(&graph).unwrap(), whole[..whole.len() - 1]);
+
+        std::fs::write(&graph, &whole).unwrap();
+        // Stands in for a full or read-only disk.
+        std::fs::create_dir(dir.path().join("model.onnx.partial")).unwrap();
+        assert!(map_weights(&graph).is_err());
+        assert_eq!(std::fs::read(&graph).unwrap(), whole);
+    }
+
+    #[test]
+    fn mapped_weights_give_the_same_vectors_and_a_broken_graph_falls_back() {
+        let cache = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/test-model-cache");
+        let name = "intfloat/multilingual-e5-base";
+        let texts = [
+            "query: where is the deploy port",
+            "passage: 배포 포트는 8320",
+        ];
+        init_model(name, &cache).unwrap(); // Downloads it on the first run.
+        let mapped = init_model(name, &cache)
+            .unwrap()
+            .embed(texts, None)
+            .unwrap();
+        let graph = cached_model_file(&EmbeddingModel::MultilingualE5Base, &cache).unwrap();
+        assert!(std::fs::metadata(&graph).unwrap().len() < 10_000_000);
+
+        std::fs::write(&graph, b"not a model").unwrap();
+        let original = init_model(name, &cache)
+            .unwrap()
+            .embed(texts, None)
+            .unwrap();
+        assert!(std::fs::metadata(&graph).unwrap().len() > 1_000_000_000);
+        assert_eq!(mapped, original);
+    }
 
     #[test]
     fn idle_model_is_released_and_reloads_on_the_next_request() {

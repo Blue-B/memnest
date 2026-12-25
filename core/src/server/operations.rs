@@ -454,14 +454,14 @@ const HINT_SCORE_MARGIN: f32 = 0.05;
 /// stronger matches in other projects the caller may read? Returns one line
 /// with project names and counts, never memory text. "Stronger" means the
 /// outside memory is a saved one that passes the same on-topic test as
-/// automatic recall and outscores every on-topic result the scoped search
-/// returned by `HINT_SCORE_MARGIN`.
+/// automatic recall and outscores every on-topic candidate in the scoped search
+/// by `HINT_SCORE_MARGIN`, independent of the page size.
 pub(crate) async fn scope_hint(
     system: Arc<RwLock<MemorySystem>>,
     query: &str,
     query_embedding: Option<&[f32]>,
     scope: &SearchScope,
-    scoped: &[api::SearchResultItem],
+    best_on_topic: Option<f32>,
     options: api::SearchOptions,
     category: Option<String>,
 ) -> Option<String> {
@@ -473,7 +473,7 @@ pub(crate) async fn scope_hint(
     if readable != SearchScope::All || options.recent_first {
         return None;
     }
-    let outside = api::hybrid_search_embedded(
+    let (outside, _) = api::hybrid_search_embedded(
         system,
         query,
         query_embedding,
@@ -483,23 +483,16 @@ pub(crate) async fn scope_hint(
             exclude_reserved: true,
             durable_only: true,
             on_topic_only: true,
+            score_above: best_on_topic.map(|score| score + HINT_SCORE_MARGIN),
+            exclude_cards: true,
             ..options
         },
         category,
     )
     .await;
-    let bar = scoped
-        .iter()
-        .filter(|item| item.on_topic)
-        .map(|item| item.score + HINT_SCORE_MARGIN)
-        .fold(f32::MIN, f32::max);
     let mut counts: Vec<(String, usize)> = Vec::new();
     for item in outside {
-        if item.score <= bar
-            || in_scope.contains(&item.project)
-            || is_task_card_project(&item.project)
-            || !hint_can_name(&item.project)
-        {
+        if in_scope.contains(&item.project) || !hint_can_name(&item.project) {
             continue;
         }
         match counts.iter_mut().find(|(name, _)| *name == item.project) {
@@ -564,6 +557,14 @@ pub async fn search(
     system: Arc<RwLock<MemorySystem>>,
     input: SearchInput,
 ) -> Result<SearchOutput, OperationError> {
+    search_with_options(system, input, api::SearchOptions::default()).await
+}
+
+pub(super) async fn search_with_options(
+    system: Arc<RwLock<MemorySystem>>,
+    input: SearchInput,
+    options: api::SearchOptions,
+) -> Result<SearchOutput, OperationError> {
     if input.query.trim().is_empty() {
         return Err(OperationError::bad("query is required"));
     }
@@ -579,10 +580,19 @@ pub async fn search(
         recent_first: input.recent_first,
         exclude_reserved: input.exclude_reserved,
         durable_only: input.durable_only,
-        on_topic_only: false,
+        ..options
     };
-    let query_embedding = api::embed_query(&system, &query).await;
-    let items = api::hybrid_search_embedded(
+    // Every card carries this marker, so listing the newest ones matches by word
+    // alone. Do not make it wait for an unloaded model.
+    let lists_cards = input.recent_first
+        && query.trim() == "memnest-task-card"
+        && crate::models::TASK_CARD_PROJECTS.contains(&project.as_str());
+    let query_embedding = if lists_cards {
+        None
+    } else {
+        api::embed_query(&system, &query).await
+    };
+    let (items, best_on_topic) = api::hybrid_search_embedded(
         system.clone(),
         &query,
         query_embedding.as_deref(),
@@ -600,7 +610,7 @@ pub async fn search(
             &query,
             query_embedding.as_deref(),
             &scope,
-            &items,
+            best_on_topic,
             options,
             input.category,
         )
@@ -1237,6 +1247,70 @@ mod tests {
             .unwrap();
     }
 
+    #[tokio::test]
+    async fn listing_the_newest_task_cards_does_not_load_the_model() -> anyhow::Result<()> {
+        let (_tmp, system) = api::test_support::build_system().await;
+        {
+            let sys = system.read().await;
+            for (id, project, document, minutes) in [
+                ("old", "task-cards", "[memnest-task-card] harbour\nold", 3),
+                (
+                    "new",
+                    "task-cards",
+                    "[memnest-task-card] lighthouse\nnew",
+                    1,
+                ),
+                ("other", "task-cards", "no marker here", 0),
+                (
+                    "done",
+                    "task-cards-done",
+                    "[memnest-task-card] pier\ndone",
+                    0,
+                ),
+            ] {
+                let at = chrono::Utc::now() - chrono::Duration::minutes(minutes);
+                sys.db
+                    .write()
+                    .await
+                    .insert_chunk(&crate::models::MemoryChunk {
+                        id: id.into(),
+                        project: project.into(),
+                        document: document.into(),
+                        embedding: None,
+                        metadata: Metadata::default(),
+                        created_at: at,
+                        updated_at: at,
+                    })?;
+            }
+            sys.sync_pending_indexes().await?;
+        }
+        let list = |query: &str| {
+            search(
+                system.clone(),
+                SearchInput {
+                    query: query.into(),
+                    project: "task-cards".into(),
+                    cwd: None,
+                    n_results: 50,
+                    recent_first: true,
+                    evidence_only: false,
+                    durable_only: false,
+                    category: None,
+                    exclude_reserved: false,
+                    adapter: "pi".into(),
+                },
+            )
+        };
+        let out = list("memnest-task-card").await?;
+        let ids: Vec<_> = out.results.iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(ids, ["new", "old"]);
+        assert!(!system.read().await.embedder.is_loaded());
+        // Other words can match by meaning alone, so they still need the model.
+        list("lighthouse").await?;
+        assert!(system.read().await.embedder.is_loaded());
+        Ok(())
+    }
+
     async fn search_in(system: &Arc<RwLock<MemorySystem>>, project: &str) -> SearchOutput {
         search(
             system.clone(),
@@ -1315,6 +1389,62 @@ mod tests {
         // The same answer inside the scope: outside is no longer clearly better.
         save(&system, "", "영수증 버튼은 결제 완료 화면 아래에 둔다.").await;
         assert_eq!(search_in(&system, "").await.scope_hint, None);
+    }
+
+    #[tokio::test]
+    async fn scope_hint_uses_the_best_on_topic_score_before_paging() -> anyhow::Result<()> {
+        let (_tmp, system) = api::test_support::build_system().await;
+        let query = "lighthouse copper awning repair invoice approval";
+        let workspace = workspace_identity(CWD)?.id;
+        {
+            let sys = system.read().await;
+            let vector = sys.embedder.encode_query(query)?;
+            for (id, project, document, days) in [
+                ("exact", workspace.as_str(), query, 90),
+                ("short", &workspace, "lighthouse copper awning repair", 0),
+                ("outside", "outdoor", query, 18),
+            ] {
+                let updated = chrono::Utc::now() - chrono::Duration::days(days);
+                sys.db
+                    .write()
+                    .await
+                    .insert_chunk(&crate::models::MemoryChunk {
+                        id: id.into(),
+                        project: project.into(),
+                        document: document.into(),
+                        embedding: Some(vector.clone()),
+                        metadata: Metadata {
+                            chunk_type: crate::models::ChunkType::Manual,
+                            importance: crate::models::Importance::Knowledge,
+                            ..Default::default()
+                        },
+                        created_at: updated,
+                        updated_at: updated,
+                    })?;
+            }
+            sys.sync_pending_indexes().await?;
+        }
+        for n_results in [1, 3, 20] {
+            let out = search(
+                system.clone(),
+                SearchInput {
+                    query: query.into(),
+                    project: String::new(),
+                    cwd: Some(CWD.into()),
+                    n_results,
+                    recent_first: false,
+                    evidence_only: false,
+                    durable_only: false,
+                    category: None,
+                    exclude_reserved: false,
+                    adapter: "test".into(),
+                },
+            )
+            .await?;
+            assert_eq!(out.results[0].id, "exact");
+            assert_eq!(out.scope_hint, None, "n={n_results}");
+        }
+        Ok(())
     }
 
     #[tokio::test]

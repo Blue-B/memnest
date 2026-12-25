@@ -1,5 +1,6 @@
 import { installTaskCards } from "./task-card.js";
 import { installCommands } from "./commands.js";
+import { installRelay } from "./relay.js";
 import { memoryReadAllowed, MODEL_POLICY_ERROR } from "./model-policy.js";
 import { BEARER_REFUSED, bearerAllowed, isLoopback } from "./auth.js";
 import { execFile } from "node:child_process";
@@ -116,6 +117,7 @@ function registerTool(
 export default function register(pi: ExtensionAPI): void {
 	const { status: taskCardStatus, control: cardControl } = installTaskCards(pi, call);
 	installCommands(pi, { call, url: URL, cards: cardControl });
+	installRelay(pi, { call, url: URL, cards: cardControl });
 	pi.registerCommand?.("memnest", {
 		description: "Show Memnest status, stored memory count, task cards, and search latency",
 		handler: async (_args: string, ctx: any) => {

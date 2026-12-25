@@ -38,8 +38,8 @@ rm -f "$HOME/Library/LaunchAgents/io.memnest.service.plist" "$HOME/Library/Launc
 rm -f "${MEMNEST_BIN_DIR:-$HOME/.local/bin}/memnest"
 rm -rf -- "$HOME/.local/share/memnest"
 if [ "$REMOVE_DATA" = 1 ]; then
-  rm -rf -- "$canonical_data" "$HOME/Library/Logs/Memnest"
-  echo "Memnest launch agents, binary, data, logs, and client-config backups removed. Client entries were left unchanged."
+  rm -rf -- "$canonical_data" "$canonical_data.backups" "$HOME/Library/Logs/Memnest"
+  echo "Memnest launch agents, binary, data, daily backup, logs, and client-config backups removed. Client entries were left unchanged."
 else
   echo "Memnest launch agents and binary removed. Data and timestamped client-config backups were retained."
   echo "Each backup directory contains setup-clients.py and its exact restore manifest."

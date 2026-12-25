@@ -31,7 +31,7 @@ if [ "$MODE" = "system" ]; then
   sudo rm -f /usr/local/bin/memnest
   sudo rm -rf /usr/local/share/memnest
   if [ "$REMOVE_DATA" = "1" ]; then
-    sudo rm -rf /var/lib/memnest
+    sudo rm -rf /var/lib/memnest /var/lib/memnest.backups
   fi
 else
   systemctl --user disable --now memnest-watch.service memnest.service 2>/dev/null || true
@@ -40,7 +40,7 @@ else
   rm -f "$HOME/.local/bin/memnest"
   rm -rf "$HOME/.local/share/memnest"
   if [ "$REMOVE_DATA" = "1" ]; then
-    rm -rf "$HOME/.memnest"
+    rm -rf "$HOME/.memnest" "$HOME/.memnest.backups"
   fi
 fi
 

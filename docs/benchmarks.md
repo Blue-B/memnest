@@ -46,6 +46,18 @@ follows ([sources and conditions](#what-others-publish-for-these-datasets)).
 What these numbers do not say: the datasets are English everyday conversations, so they say nothing about Korean or about
 coding-work records. They count whether the memory was found, not whether a model then answered correctly.
 
+### 0.8.0 against 0.7.0
+
+0.8.0 changed how candidates are found and how age, importance and kind are weighed. LoCoMo was stored once with 0.7.0 and both versions answered from copies of that data (2026-12-25, the 1,536 questions of categories 1 to 4). LongMemEval-S was not repeated.
+
+| The exact line that holds the answer | 0.7.0 | 0.8.0 |
+|---|---|---|
+| ranked first | 43.9% | 43.8% |
+| in the first 5 | 71.4% | 71.3% |
+| in the first 10 | 79.8% | 79.4% |
+
+These conversations are all the same age and kind, so this checks that nothing got worse. It cannot show the effect on older saved memories, which is what the change is for. On this small store (5,882 memories) a search took longer: a median of 68 ms instead of 48 ms, from 240 questions put to both versions in turn on a machine with other work running.
+
 ## What is measured, and what is not
 
 Measured: Recall@k (is at least one evidence turn / evidence session among the first k results),

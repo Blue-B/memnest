@@ -11,7 +11,7 @@ Connects [pi](https://github.com/badlogic/pi-mono) to a running [memnest](https:
 Needs Node.js 20+, pi, and a memnest service (normally `http://127.0.0.1:3111`).
 
 ```bash
-pi install npm:pi-memnest@0.7.0
+pi install npm:pi-memnest@0.8.0
 ```
 
 If Memnest is already registered from a local path or another version, remove that entry first to avoid duplicate tools. A pinned version is not changed by `pi update --extensions`.
@@ -66,6 +66,8 @@ These run in the pi terminal UI without the model, and nothing they show is sent
 The last two need a core with `POST /recent` and `POST /reviewed` (0.6.0 or newer); an older core answers with a one-line "too old" message.
 
 Without a UI (`pi -p`) the commands print text and do not ask anything. If the core is not running they say so in one line.
+
+`/relay [first request]` does use the model. It saves the task card and opens a new session in the same window with only that card, a shortcut for saving the card, `/new`, and opening the card again. Your text becomes the first request; without it, the model goes on with the card's next step and asks first if that step is waiting for your approval. The old session stays available through `/resume`. If the card cannot be saved or subagents are still running, the session does not change.
 
 ## Conversation capture
 

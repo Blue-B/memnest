@@ -10,7 +10,7 @@ memnest가 무엇이고 에이전트를 어떻게 연결하는지는 [README](..
 
 ## 필요 환경
 
-코어 v0.7.0은 Linux x86_64와 Arm64, Apple Silicon macOS, 64비트 x86 Windows용 실행 파일을 제공하며 Git과 Rust가 필요 없습니다. 통합 설치에는 Python 3이 필요합니다. Python 3.10에서는 기존 Codex `config.toml`을 바꾸지 않는데, 그 파일을 검사하려면 Python 3.11이 필요하기 때문입니다. 소스로 빌드하려면 Git과 Rust 1.89 이상이 더 필요합니다. 첫 임베딩 작업 때 설정한 모델을 내려받으려면 인터넷이 필요합니다. Intel Mac은 미리 빌드된 onnxruntime이 없어서 소스로 빌드해야 합니다.
+코어 v0.8.0은 Linux x86_64와 Arm64, Apple Silicon macOS, 64비트 x86 Windows용 실행 파일을 제공하며 Git과 Rust가 필요 없습니다. 통합 설치에는 Python 3이 필요합니다. Python 3.10에서는 기존 Codex `config.toml`을 바꾸지 않는데, 그 파일을 검사하려면 Python 3.11이 필요하기 때문입니다. 소스로 빌드하려면 Git과 Rust 1.89 이상이 더 필요합니다. 첫 임베딩 작업 때 설정한 모델을 내려받으려면 인터넷이 필요합니다. Intel Mac은 미리 빌드된 onnxruntime이 없어서 소스로 빌드해야 합니다.
 
 Linux 설치에는 systemd의 `systemctl`과 `systemd-analyze`가 필요합니다. `systemd-analyze`는 업그레이드 전에 사용자 또는 시스템 유닛 검색 경로를 읽기 전용으로 확인하는 데 씁니다. 선택 패키지인 `pi-extension/`의 실행 요구 사항은 그 패키지 README에 있습니다.
 
@@ -25,13 +25,13 @@ cargo build --release
 
 ### 한 번에 설치
 
-v0.7.0 Linux 릴리스라면, 실행하기 전에 설치 스크립트를 내려받아 검토하세요.
+v0.8.0 Linux 릴리스라면, 실행하기 전에 설치 스크립트를 내려받아 검토하세요.
 
 ```bash
 installer="$(mktemp)"
-curl -fsSL https://raw.githubusercontent.com/Blue-B/memnest/v0.7.0/core/scripts/install.sh \
+curl -fsSL https://raw.githubusercontent.com/Blue-B/memnest/v0.8.0/core/scripts/install.sh \
   -o "$installer"
-VERSION=v0.7.0 bash "$installer" --user
+VERSION=v0.8.0 bash "$installer" --user
 ```
 
 소스 체크아웃에서는 빌드한 뒤 `core/`에서 실행합니다.
@@ -83,7 +83,7 @@ scripts/install-linux.sh --user --bin target/release/memnest
 ~/.local/share/memnest/scripts/uninstall-macos.sh         # macOS
 ```
 
-남긴 저장소와 설치 백업을 영구히 지우려 할 때만 `--remove-data`를 넘기세요. 제거는 사용자가 어떤 공유 클라이언트 항목을 계속 원하는지 추측하지 않으니, 먼저 정확한 목록 복원 명령으로 되돌리세요.
+남긴 저장소와 자동 백업, 설치 백업을 영구히 지우려 할 때만 `--remove-data`를 넘기세요. 제거는 사용자가 어떤 공유 클라이언트 항목을 계속 원하는지 추측하지 않으니, 먼저 정확한 목록 복원 명령으로 되돌리세요.
 
 설치된 macOS 서비스는 `scripts/validate-installed-macos.sh`로 확인합니다. 코어 CI는 GitHub의 macOS 15 러너에서 설치, 재설치, 재시작 포함 확인, `--remove-data` 제거를 실행합니다. 재부팅 후 로그인 시 자동 시작은 시험하지 않았습니다. 압축 파일은 서명이나 공증이 되어 있지 않습니다. `curl`로 받으면 격리되지 않지만, 브라우저로 받은 파일은 Gatekeeper 승인이 필요할 수 있습니다.
 
@@ -133,7 +133,7 @@ powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\memnest\scripts\supp
 powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\memnest\scripts\uninstall-windows.ps1"
 ```
 
-제거하면 예약 작업 두 개, `PATH` 항목, `%LOCALAPPDATA%\memnest`가 지워집니다. `-RemoveData`를 넘기지 않으면 `%USERPROFILE%\.memnest`는 남습니다. Linux와 마찬가지로 클라이언트 설정을 먼저 복원하세요. 로그는 `%LOCALAPPDATA%\memnest\logs\server.log`와 `watch.log`이고, 기본으로는 오류만 기록됩니다.
+제거하면 예약 작업 두 개, `PATH` 항목, `%LOCALAPPDATA%\memnest`가 지워집니다. `-RemoveData`를 넘기지 않으면 `%USERPROFILE%\.memnest`와 그 옆의 자동 백업은 남습니다. Linux와 마찬가지로 클라이언트 설정을 먼저 복원하세요. 로그는 `%LOCALAPPDATA%\memnest\logs\server.log`와 `watch.log`이고, 기본으로는 오류만 기록됩니다.
 
 이전 버전의 `install-windows.ps1`은 관리자 권한으로 WinSW 서비스를 등록하고 데이터를 `%ProgramData%\Memnest`에 두었습니다. 서비스 계정은 사용자의 대화 기록을 읽을 수 없어서 이 방식은 없앴습니다. 그 방식으로 설치했다면 `memnest --data-dir "$env:ProgramData\Memnest\data" --backup-dir <폴더>`로 백업하고, 관리자 PowerShell에서 서비스를 중지·제거한 다음(`%ProgramData%\Memnest\app\memnest-service.exe stop`, 이어서 `uninstall`), 위 방법으로 설치하고, `Memnest` 작업을 멈춘 상태에서 `memnest --restore-dir <폴더>`를 실행하세요.
 
@@ -176,6 +176,16 @@ curl -s http://127.0.0.1:3111/prune \
 
 실제 정리와 수명 주기 작업은 `<data-dir>/audit.log`에 기록을 덧붙입니다. `/health`는 최근 수명 주기 실행을 보여 줍니다. `/stats`는 컬렉션 크기, 기간별 분포, 디스크 사용량, 정리 권장 사항을 보여 줍니다.
 
+### 두 번 저장된 대화
+
+0.7.0 이하 버전은 대화 파일이 다시 쓰인 뒤 같은 말을 또 저장하거나, pi 대화를 Claude Code가 남긴 사본까지 저장할 수 있었습니다. `memnest dedupe`는 이런 사본의 수만 세고 아무것도 바꾸지 않습니다. 휴지통으로 옮기려면 서비스와 수집기를 먼저 멈추세요.
+
+```bash
+memnest --data-dir ~/.memnest dedupe --apply
+```
+
+출처로 사본임이 확인된 것만 고르므로, 실제로 두 번 한 말은 남습니다. 휴지통에 있는 동안 되돌리려면 명령이 알려 주는 파일을 `/restore`로 보내세요.
+
 ## 모니터링
 
 `memnest status`는 서버 주소, 대화 수집기의 마지막 신호, 마지막으로 성공한 대화 저장을 보여 줍니다. 신호가 없거나 오래됐으면 기억 서버에 닿더라도 경고로 표시합니다.
@@ -208,6 +218,20 @@ memnest --data-dir ~/.memnest --restore-dir ~/memnest-backup --force
 
 백업에는 `master.key`가 들어가므로, 백업을 읽을 수 있는 사람은 금고를 복호화할 수 있습니다. 백업을 비밀번호처럼 보관하세요. 명령이 끝날 때 이 안내를 한 줄 출력합니다. 이 키의 보호된 사본도 하나 더 보관하세요.
 
+### 매일 자동 백업
+
+서비스는 UTC 날짜마다 한 번씩 스스로 백업합니다. 위치는 데이터 폴더 옆의 `<data-dir>.backups/daily-YYYY-MM-DD`이고, 기본은 `~/.memnest.backups`입니다. 시작할 때와 그 뒤 한 시간마다 확인하므로, 꺼져 있던 컴퓨터는 서비스가 시작되면 곧 백업합니다. 안에 든 데이터베이스는 압축돼 있습니다(`memory.db.zst`).
+
+최신 백업 하나만 남깁니다. 새 백업을 다 쓰고 검증한 뒤에 이전 것을 지웁니다. 새 데이터베이스가 이전 것의 절반보다 작으면 이전 백업도 남깁니다. 저장소가 사라져 빈 상태로 다시 시작했을 때 마지막 정상 백업을 덮어쓰지 않기 위해서입니다. 디스크 공간이 모자라는 등의 이유로 백업에 실패하면 이전 백업이 남고, `memnest status`가 실패를 알려 줍니다.
+
+서비스를 멈추고 다른 백업과 똑같이 복원합니다.
+
+```bash
+memnest --data-dir ~/.memnest --restore-dir ~/.memnest.backups/daily-YYYY-MM-DD --force
+```
+
+0.7.0 이하 버전은 이 백업을 복원하지 못합니다. `master.key`가 들어 있고 같은 디스크에 있으니, 디스크 고장까지 대비하려면 `--backup-dir`로 다른 디스크에 백업하세요. 영구히 지운 기억도 다음 날 백업 전까지는 여기에 남아 있을 수 있습니다.
+
 새 금고 행은 `$enc2$` 암호문을 쓰며, AES-GCM 연관 데이터에 비밀 키 이름이나 서버 이름이 들어갑니다. 그래서 암호문을 다른 행으로 옮기면 복호화가 실패합니다. 기존 `$enc$` 행은 호환 복호화 경로를 쓰고, 다시 쓰기 전까지 읽을 수 있습니다. 모델이 쓰는 비밀 도구는 `MEMNEST_EXPOSE_SECRET_TOOLS=1`이 아니면 숨겨집니다.
 
 HTTP 금고 API(`/secrets`, `/secrets/{key}`)는 항상 bearer 토큰이 필요합니다. `MEMNEST_TOKEN`이나 접근 정책을 쓰고 있다면 지금 쓰는 그 토큰입니다(정책 모드에서는 관리자 토큰). 둘 다 없으면 서비스가 처음 시작할 때 `<data-dir>/api-token`(권한 0600)에 써 두는 설치별 토큰입니다.
@@ -228,6 +252,8 @@ memnest --data-dir ~/.memnest                    # HTTP API와 POST /mcp의 MCP
 memnest --mcp --data-dir ~/.memnest              # stdio MCP 서버
 memnest hook                                     # 호스트 프롬프트 훅에 작업 카드로 응답
 memnest watch                                    # 세션 대화 기록을 따라가며 새 대화 저장
+memnest search <단어>                            # 대화 파일 검색. 서비스와 모델이 필요 없음
+memnest dedupe                                   # 두 번 저장된 대화 세기
 memnest --doctor --data-dir ~/.memnest           # 환경과 저장소 점검
 memnest --warmup-embedding --data-dir ~/.memnest # 처음 쓰기 전에 모델 미리 받기
 memnest --help
@@ -235,7 +261,7 @@ memnest --help
 
 자주 쓰는 옵션: `--host`, `--port`, `--data-dir`, `--backup-dir`, `--restore-dir`, `--import-jsonl`.
 
-`hook`은 호스트의 훅 내용을 표준 입력으로 읽고 답을 표준 출력으로 씁니다. `--format`으로 고정하지 않으면 입력 내용을 보고 형태를 고릅니다. 프롬프트를 막지 않습니다. 서비스에 닿지 않으면 아무것도 출력하지 않고 0으로 끝납니다. `watch`는 Claude Code, pi, Codex 대화 기록의 유일한 자동 수집 경로입니다. 바뀐 파일의 위치만 `watch-cursors.db`에 함께 저장하고 `watch-state.json`에는 실행 상태와 형식을 남깁니다. 첫 실행 때 v1/v2 JSON 위치를 가져옵니다. 구버전으로 돌아갈 때는 감시기를 멈추고 **새 실행 파일**의 `memnest --data-dir DIR watch-export` 출력을 별도의 비공개 임시 파일로 저장한 뒤 명령 성공을 확인하고 `DIR/watch-state.json`만 그 파일로 교체한 다음 구버전 감시기를 시작하세요. 위치 DB는 지우지 않습니다. 다시 업그레이드할 때 JSON 위치를 가져옵니다. 감시기는 `--backfill`로 기존 기록을 요청하지 않으면 새 파일은 끝에서부터 따라가며, 저장이 성공하거나 중복 없는 재시도가 확인된 뒤에만 위치를 옮깁니다. 둘 다 HTTP로 서비스와 통신하며 `--url`을 받고, 없으면 `MEMNEST_URL`을 씁니다.
+`hook`은 호스트의 훅 내용을 표준 입력으로 읽고 답을 표준 출력으로 씁니다. `--format`으로 고정하지 않으면 입력 내용을 보고 형태를 고릅니다. 프롬프트를 막지 않습니다. 서비스에 닿지 않으면 아무것도 출력하지 않고 0으로 끝납니다. `watch`는 Claude Code, pi, Codex 대화 기록의 유일한 자동 수집 경로입니다. 바뀐 파일의 위치만 `watch-cursors.db`에 함께 저장하고 `watch-state.json`에는 실행 상태와 형식을 남깁니다. 첫 실행 때 v1/v2 JSON 위치를 가져옵니다. 구버전으로 돌아갈 때는 감시기를 멈추고 **새 실행 파일**의 `memnest --data-dir DIR watch-export` 출력을 별도의 비공개 임시 파일로 저장한 뒤 명령 성공을 확인하고 `DIR/watch-state.json`만 그 파일로 교체한 다음 구버전 감시기를 시작하세요. 위치 DB는 지우지 않습니다. 다시 업그레이드할 때 JSON 위치를 가져옵니다. 감시기는 시작할 때 처음 보는 파일을 `--backfill`이 없으면 끝에서부터 따라가고, 실행 중에 시작된 대화는 첫 메시지부터 읽습니다. 저장이 성공하거나 중복 없는 재시도가 확인된 뒤에만 위치를 옮깁니다. 둘 다 HTTP로 서비스와 통신하며 `--url`을 받고, 없으면 `MEMNEST_URL`을 씁니다.
 
 이미 추적한 과거 기록은 `memnest watch --path /absolute/original/session.jsonl --backfill --once --dry-run`으로 미리 보고, `--dry-run`을 빼서 가져오세요. 이 명시적 재생은 실행 중인 수집 위치를 무시하되 바꾸지 않고, 정해진 크기로 나눠 전체 기록을 처리하며, 새 조각과 건너뛴 조각을 따로 보고합니다. 가져오기에 실패하면 0이 아닌 코드로 끝나고, 같은 원본으로 다시 시도하면 기존 중복 제거와 삭제 표시가 적용됩니다. 미리 보기는 대상 텍스트를 셀 뿐, DB에 빠진 것을 세지 않습니다. 검증 계획과 식별 한계는 [과거 기록 가져오기](history-import.ko.md)를 보세요.
 

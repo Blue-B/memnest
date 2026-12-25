@@ -49,7 +49,9 @@ foreach ($dir in $BinDir, $InstallDir) {
   if ((Test-Path $dir) -and -not (Get-ChildItem -Force $dir)) { Remove-Item -Force $dir }
 }
 if ($RemoveData) {
-  if (Test-Path $DataDir) { Remove-Item -Recurse -Force $DataDir }
+  foreach ($path in $DataDir, "$($DataDir.TrimEnd('\')).backups") {
+    if (Test-Path $path) { Remove-Item -Recurse -Force $path }
+  }
   $lock = Join-Path (Split-Path -Parent $DataDir) ".$(Split-Path -Leaf $DataDir).writer.lock"
   if (Test-Path $lock) { Remove-Item -Force $lock }
 }

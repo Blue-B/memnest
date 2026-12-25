@@ -15,6 +15,7 @@ globalThis.fetch = async (url, init = {}) => {
 	requests.push({ url: String(url), init });
 	const body = String(url).endsWith("/health")
 		? '{"status":"ok","data_dir":"/tmp/memnest"}'
+		: String(url).endsWith("/search") ? '{"results":[]}'
 		: '{"total_chunks":7,"operations":{"searches_since_start":3,"average_search_ms":137.4,"max_search_ms":171,"failed_jobs":0}}';
 	return new Response(body, { status: 200 });
 };
@@ -38,11 +39,13 @@ const bundle = join(here, "..", "dist", "index.mjs");
 const extension = await import(`${bundle}?auth-test`);
 extension.default(pi);
 
+// The task-card compaction hook restores context only; it must not log the transcript.
+assert.equal(hooks.get("session_compact")?.length, 1);
+await hooks.get("session_compact")[0]({ compactionEntry: { id: "compact" }, willRetry: true }, {});
 const autologHooks = [
 	"input",
 	"message_end",
 	"tool_execution_end",
-	"session_compact",
 	"agent_end",
 	"session_shutdown",
 ];

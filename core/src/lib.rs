@@ -1,4 +1,5 @@
 pub mod access;
+mod cli_http;
 pub mod code_evidence;
 pub mod config;
 pub mod crypto;
@@ -86,6 +87,7 @@ impl MemorySystem {
         let forced_rebuild = std::env::var("MEMNEST_REBUILD_INDEXES")
             .map(|value| matches!(value.as_str(), "1" | "true" | "TRUE" | "yes" | "YES"))
             .unwrap_or(false);
+        let obsolete = index::recover_index_directories(&config.data_dir)?;
         let vector_persisted = index::VectorIndex::persisted(&config.data_dir);
         let text_persisted = index::TextIndex::persisted(&config.data_dir);
         let mut rebuild_indexes = forced_rebuild
@@ -106,6 +108,7 @@ impl MemorySystem {
         }
         if rebuild_indexes {
             let db_guard = db.read().await;
+            db_guard.begin_index_rebuild()?;
             let chunks: Vec<_> = db_guard
                 .get_all_chunks_unbounded()?
                 .into_iter()
@@ -146,7 +149,7 @@ impl MemorySystem {
         let vector_index = Arc::new(RwLock::new(vector));
         let text_index = Arc::new(RwLock::new(None));
 
-        Ok(Self {
+        let system = Self {
             config,
             access,
             db,
@@ -160,7 +163,19 @@ impl MemorySystem {
             api_token,
             index_sync: tokio::sync::Mutex::new(()),
             _writer_lock: writer_lock,
-        })
+        };
+        if !rebuild_indexes {
+            // Replay the same generation-checked operations as a live write.
+            system.sync_pending_indexes().await?;
+            // Do not keep a Tantivy writer resident just for startup recovery.
+            *system.text_index.write().await = None;
+        }
+        for path in obsolete {
+            if let Err(error) = std::fs::remove_dir_all(&path) {
+                tracing::warn!("cannot remove old index {}: {error}", path.display());
+            }
+        }
+        Ok(system)
     }
 
     pub async fn save(&self) -> Result<()> {
@@ -186,6 +201,7 @@ impl MemorySystem {
             for (id, operation, _) in &pending {
                 if operation == "upsert"
                     && let Some(chunk) = db.get_chunk(id)?
+                    && chunk.id == *id
                     && !models::is_internal_project(&chunk.project)
                 {
                     upserts.push(chunk);
@@ -247,9 +263,19 @@ impl MemorySystem {
         projects: &[String],
         k: usize,
     ) -> Result<Vec<(String, f32)>> {
+        self.text_search_filtered(query, projects, None, k).await
+    }
+
+    pub(crate) async fn text_search_filtered(
+        &self,
+        query: &str,
+        projects: &[String],
+        ids: Option<&[String]>,
+        k: usize,
+    ) -> Result<Vec<(String, f32)>> {
         let mut guard = self.text_index.write().await;
         let text = ensure_text_index(&mut guard, &self.config.data_dir)?;
-        text.search_projects(query, projects, k)
+        text.search_filtered(query, projects, ids, k)
     }
 
     #[cfg(test)]
@@ -415,12 +441,15 @@ mod tests {
         sys.db.write().await.insert_chunk(&chunk)?;
         sys.sync_pending_indexes().await?;
         assert!(!sys.vector_index.read().await.contains("old"));
-        sys.db.write().await.delete_chunk("old")?;
         chunk.id = "new".into();
         chunk.embedding = Some(vec![0.0, 1.0]);
         sys.db.write().await.insert_chunk(&chunk)?;
         sys.sync_pending_indexes().await?;
         assert_eq!(std::fs::read(&snap)?, before);
+        // Both rows now appear in the delta and a newer, unsynced queue entry.
+        sys.db.write().await.delete_chunk("old")?;
+        chunk.document = "needle updated".into();
+        sys.db.write().await.insert_chunk(&chunk)?;
         drop(sys); // No graceful-shutdown checkpoint
         let sys = MemorySystem::new(cfg.clone()).await?;
         assert_eq!(
@@ -428,7 +457,8 @@ mod tests {
             "new"
         );
         assert!(!sys.vector_index.read().await.contains("old"));
-        assert_eq!(sys.text_search("needle", 3).await?[0].0, "new");
+        assert_eq!(sys.text_search("needle", 3).await?.len(), 1);
+        assert_eq!(sys.text_search("updated", 3).await?[0].0, "new");
         sys.save().await?;
         assert!(sys.db.read().await.vector_delta_ids()?.is_empty());
         drop(sys);
@@ -441,6 +471,48 @@ mod tests {
                 .len(),
             1
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn interrupted_directory_swap_is_recovered_only_by_the_writer() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let data = temp.path();
+        let config = config::Config {
+            data_dir: data.to_owned(),
+            ..Default::default()
+        };
+        let system = MemorySystem::new(config.clone()).await?;
+        let artifact =
+            |label: &str| data.join(format!(".{label}-{}", uuid::Uuid::new_v4().simple()));
+        let previous = artifact("vectors.backup");
+        let staging = artifact("vectors.staging");
+        let text = artifact("text_index.staging");
+        let unrelated = data.join(".vectors.staging-mine");
+        let foreign = artifact("text_index.backup");
+        for dir in [&staging, &text, &unrelated, &foreign] {
+            std::fs::create_dir(dir)?;
+        }
+        std::fs::write(staging.join("index.hnsw"), b"partial")?;
+        std::fs::write(text.join("meta.json"), b"partial")?;
+        std::fs::write(foreign.join("notes"), b"mine")?;
+        let marker = temp.path().join("same-checkpoint");
+        std::fs::hard_link(data.join("vectors/index.hnsw"), &marker)?;
+        std::fs::rename(data.join("vectors"), &previous)?;
+        assert!(MemorySystem::new(config.clone()).await.is_err());
+        assert!(previous.exists() && staging.exists() && text.exists());
+        drop(system);
+        let _system = MemorySystem::new(config).await?;
+        assert!(!previous.exists() && !staging.exists() && !text.exists());
+        assert!(unrelated.exists() && foreign.join("notes").exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(
+                std::fs::metadata(marker)?.ino(),
+                std::fs::metadata(data.join("vectors/index.hnsw"))?.ino()
+            );
+        }
         Ok(())
     }
 
@@ -471,7 +543,14 @@ mod tests {
             assert_eq!(system.db.read().await.pending_index_ops()?.len(), 1);
         }
 
+        let checkpoint = temp.path().join("vectors/index.hnsw");
+        let before = std::fs::read(&checkpoint)?;
         let first_restart = MemorySystem::new(config.clone()).await?;
+        assert_eq!(std::fs::read(&checkpoint)?, before);
+        assert_eq!(
+            first_restart.db.read().await.vector_delta_ids()?,
+            ["chunk-alpha"]
+        );
         assert!(first_restart.text_index.read().await.is_none());
         assert_eq!(first_restart.vector_index.read().await.len(), 1);
         let text_results = first_restart.text_search("restart", 3).await?;
@@ -481,8 +560,16 @@ mod tests {
         );
         drop(first_restart);
 
+        // Crash after a vector checkpoint rename but before clearing its delta.
+        let second_restart = MemorySystem::new(config.clone()).await?;
+        second_restart.vector_index.read().await.save()?;
+        drop(second_restart);
         let second_restart = MemorySystem::new(config).await?;
         assert_eq!(second_restart.vector_index.read().await.len(), 1);
+        second_restart.save().await?;
+        let ids: Vec<String> =
+            serde_json::from_slice(&std::fs::read(temp.path().join("vectors/ids.json"))?)?;
+        assert_eq!(ids, ["chunk-alpha"]);
         assert!(
             second_restart
                 .db

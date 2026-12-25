@@ -58,7 +58,7 @@ export function parseSearch(args: string): { project?: string; query: string } {
 	return m ? { project: m[1], query: (m[2] ?? "").trim() } : { query: args.trim() };
 }
 
-function say(ctx: any, text: string, level: Level = "info") {
+export function say(ctx: any, text: string, level: Level = "info") {
 	if (ctx.hasUI) return ctx.ui.notify(text, level);
 	// Without a UI the text is printed; a JSON event stream keeps stdout for itself.
 	const out = ctx.mode === "json" ? process.stderr : process.stdout;

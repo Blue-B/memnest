@@ -483,6 +483,8 @@ pub(crate) struct SearchOptions {
     /// and for the cross-project hint; an explicit search leaves it off, so
     /// low-relevance results stay available there.
     pub on_topic_only: bool,
+    pub score_above: Option<f32>,
+    pub exclude_cards: bool,
 }
 
 #[cfg(test)]
@@ -522,6 +524,7 @@ pub(crate) async fn run_hybrid_search_scope(
         category,
     )
     .await
+    .0
 }
 
 pub(crate) async fn embed_query(
@@ -536,8 +539,136 @@ pub(crate) async fn embed_query(
         .and_then(|result| result.ok())
 }
 
-/// The search itself, with the query embedded by the caller so a second pass
-/// over another scope does not embed the same text again.
+const CANDIDATES: usize = 80;
+
+struct Retrieved {
+    id: String,
+    score: f32,
+    text_hit: bool,
+    vector_hit: bool,
+}
+
+/// Closest vectors to read before checking which of them are in the scope.
+const SCOPE_PREFIX: usize = 512;
+
+/// Same list as `Database::nearest_chunks`. The index holds the stored vectors
+/// unchanged, so when the scope is a large part of the store, rank those in memory
+/// and look up the project of only the closest ones, instead of decoding every
+/// embedding of the scope from SQLite.
+async fn nearest_in_projects(
+    sys: &MemorySystem,
+    db: &crate::storage::Database,
+    projects: &[String],
+    embedding: &[f32],
+) -> anyhow::Result<Vec<(String, f32)>> {
+    // A row waiting for the index can be missing or outdated in memory.
+    let index_is_current = db.pending_index_ops()?.is_empty();
+    let index = sys.vector_index.read().await;
+    if index_is_current
+        && embedding.len() == index.dim()
+        && db.has_rows(projects, index.len() / 4)?
+    {
+        let mut nearest = index.search(embedding, SCOPE_PREFIX)?;
+        let ids: Vec<&str> = nearest.iter().map(|(id, _)| id.as_str()).collect();
+        let in_scope = db.ids_in_projects(&ids, projects)?;
+        nearest.retain(|(id, _)| in_scope.contains(id));
+        if nearest.len() >= CANDIDATES {
+            nearest.truncate(CANDIDATES);
+            return Ok(nearest);
+        }
+    }
+    drop(index);
+    db.nearest_chunks(projects, embedding, CANDIDATES)
+}
+
+/// Both retrievers already support project scope. Other filters live only in
+/// SQLite, so use the same eligible IDs for both, including text-only rows.
+async fn retrieve_candidates(
+    sys: &MemorySystem,
+    db: &crate::storage::Database,
+    query: &str,
+    query_embedding: Option<&[f32]>,
+    filter: crate::storage::SearchFilter<'_>,
+) -> Vec<Retrieved> {
+    let scoped_projects = filter.projects.unwrap_or(&[]);
+    let recent = filter.recent_match.is_some();
+    let filtered = filter.durable_only
+        || filter.category.is_some()
+        || recent
+        || filter.exclude_reserved
+        || filter.exclude_cards;
+    let (eligible, vector_results) = if filtered {
+        let pool = db
+            .search_pool(filter, query_embedding, CANDIDATES)
+            .unwrap_or_default();
+        (Some(pool.ids), pool.vectors)
+    } else {
+        let vectors = match query_embedding {
+            Some(embedding) if scoped_projects.is_empty() => sys
+                .vector_index
+                .read()
+                .await
+                .search(embedding, CANDIDATES)
+                .unwrap_or_default(),
+            Some(embedding) => nearest_in_projects(sys, db, scoped_projects, embedding)
+                .await
+                .unwrap_or_default(),
+            None => Vec::new(),
+        };
+        (None, vectors)
+    };
+    let text_limit = if recent {
+        eligible.as_ref().map_or(0, Vec::len)
+    } else {
+        CANDIDATES
+    };
+    let text_results = sys
+        .text_search_filtered(query, scoped_projects, eligible.as_deref(), text_limit)
+        .await
+        .unwrap_or_default();
+    let text_hits: std::collections::HashSet<_> =
+        text_results.iter().map(|(id, _)| id.as_str()).collect();
+    let vector_hits: std::collections::HashSet<_> = vector_results
+        .iter()
+        .filter(|(_, distance)| *distance <= sys.config.distance_cutoff)
+        .map(|(id, _)| id.as_str())
+        .collect();
+    let fused = crate::index::hybrid::rrf_fusion(
+        &vector_results,
+        &text_results[..text_results.len().min(CANDIDATES)],
+        sys.config.rrf_k,
+        sys.config.rrf_text_weight,
+    )
+    .unwrap_or_default();
+    // Recency uses the complete SQL order. Rank contributes to the displayed score,
+    // never to eligibility: a newer matching row may have no rank in either list.
+    let fused = if let Some(ids) = eligible.filter(|_| recent) {
+        let mut scores: HashMap<_, _> = fused.into_iter().collect();
+        ids.into_iter()
+            .map(|id| {
+                let score = scores.remove(&id).unwrap_or_default();
+                (id, score)
+            })
+            .collect()
+    } else if filter.durable_only {
+        fused
+    } else {
+        let sessions = candidate_transcript_sessions(db, &fused);
+        add_transcript_neighbour_bonus(fused, &sessions, sys.config.transcript_neighbour_share)
+    };
+    fused
+        .into_iter()
+        .map(|(id, score)| Retrieved {
+            text_hit: text_hits.contains(id.as_str()),
+            vector_hit: vector_hits.contains(id.as_str()),
+            id,
+            score,
+        })
+        .collect()
+}
+
+/// Return the page and the best on-topic absolute score across the full candidate set.
+/// The caller embeds once for both this search and the cross-project hint.
 pub(crate) async fn hybrid_search_embedded(
     system: Arc<RwLock<MemorySystem>>,
     query: &str,
@@ -546,60 +677,37 @@ pub(crate) async fn hybrid_search_embedded(
     n: usize,
     options: SearchOptions,
     category: Option<String>,
-) -> Vec<SearchResultItem> {
+) -> (Vec<SearchResultItem>, Option<f32>) {
     let n_results = n.clamp(1, 50);
-    let scoped_projects = scope.projects().unwrap_or(&[]);
-    let candidate_multiplier = if scoped_projects.is_empty() { 4 } else { 20 };
-    let candidate_limit = (n_results * candidate_multiplier).clamp(20, 1000);
-    let sys = system.read().await;
-
-    let text_results = sys
-        .text_search_projects(query, scoped_projects, candidate_limit)
-        .await
-        .unwrap_or_default();
-    let text_score_by_id: HashMap<String, f32> = text_results.iter().cloned().collect();
-
-    let db = sys.db.read().await;
-    let scoped_chunks = if scoped_projects.is_empty() {
-        Vec::new()
-    } else {
-        db.get_chunks_by_projects(scoped_projects)
-            .unwrap_or_default()
-    };
-    let vector_results = match query_embedding {
-        Some(query_embedding) if scoped_projects.is_empty() => sys
-            .vector_index
-            .read()
-            .await
-            .search(query_embedding, candidate_limit)
-            .unwrap_or_default(),
-        Some(query_embedding) => {
-            exact_vector_search(query_embedding, &scoped_chunks, candidate_limit)
-        }
-        None => Vec::new(),
-    };
-    let scoped_by_id: HashMap<String, MemoryChunk> = scoped_chunks
-        .into_iter()
-        .map(|chunk| (chunk.id.clone(), chunk))
-        .collect();
-    let vector_distance_by_id: HashMap<String, f32> = vector_results.iter().cloned().collect();
-    let fused = crate::index::hybrid::rrf_fusion(
-        &vector_results,
-        &text_results,
-        sys.config.rrf_k,
-        sys.config.rrf_text_weight,
-    )
-    .unwrap_or_default();
-    // Saved-memory-only searches drop every transcript turn below anyway.
-    let fused = if options.durable_only {
-        fused
-    } else {
-        let sessions =
-            candidate_transcript_sessions(&db, &fused, &scoped_by_id, !scoped_projects.is_empty());
-        add_transcript_neighbour_bonus(fused, &sessions, sys.config.transcript_neighbour_share)
-    };
-
+    let cat_filter = category
+        .as_ref()
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty());
     let keywords = crate::search::extract_keywords(query, 2);
+    // Test the literal keywords in one pass over recent documents. The exact
+    // keyword and distance checks below still decide admission.
+    let words = options.recent_first.then(|| {
+        regex::RegexSetBuilder::new(keywords.iter().map(|kw| regex::escape(kw)))
+            .case_insensitive(true)
+            .build()
+    });
+    let matches = |document: &str| match &words {
+        Some(Ok(set)) => set.is_match(document),
+        _ => keyword_match_ratio(document, &keywords) > 0.0,
+    };
+    let sys = system.read().await;
+    let allow_semantic_fallback = keywords.len() >= 2;
+    let filter = crate::storage::SearchFilter {
+        projects: scope.projects(),
+        durable_only: options.durable_only,
+        category: cat_filter.as_deref(),
+        exclude_reserved: options.exclude_reserved,
+        exclude_cards: options.exclude_cards,
+        recent_match: options.recent_first.then_some(&matches),
+        semantic_cutoff: allow_semantic_fallback.then_some(sys.config.distance_cutoff),
+    };
+    let db = sys.db.read().await;
+    let candidates = retrieve_candidates(&sys, &db, query, query_embedding, filter).await;
     let topic_keywords = crate::search::topic_keywords(query);
     let has_korean = is_korean(query);
     let identifiers: Vec<_> = keywords
@@ -610,32 +718,22 @@ pub(crate) async fn hybrid_search_embedded(
         .collect();
     let mut identifier_matches = std::collections::HashSet::new();
     let distance_cutoff = sys.config.distance_cutoff;
-    let allow_semantic_fallback = keywords.len() >= 2;
     let vector_only_budget = if allow_semantic_fallback {
         sys.config.low_relevance_fallback
     } else {
         0
     };
     let mut vector_only_used = 0usize;
-    let mut items: Vec<(SearchResultItem, Vec<f32>)> = Vec::new();
-    let cat_filter = category
-        .as_ref()
-        .map(|value| value.trim().to_lowercase())
-        .filter(|value| !value.is_empty());
-    for (id, score) in fused {
-        let chunk = scoped_by_id
-            .get(&id)
-            .cloned()
-            .or_else(|| db.get_chunk(&id).ok().flatten());
-        if let Some(c) = chunk {
-            if options.durable_only
-                && !matches!(
-                    c.metadata.chunk_type,
-                    ChunkType::Manual | ChunkType::Consolidated
-                )
-            {
-                continue;
-            }
+    let mut recent_fallback = Vec::new();
+    let mut items = Vec::new();
+    for Retrieved {
+        id,
+        score,
+        text_hit,
+        vector_hit,
+    } in candidates
+    {
+        if let Some(c) = db.get_chunk(&id).ok().flatten() {
             if scope
                 .projects()
                 .is_some_and(|projects| !projects.contains(&c.project))
@@ -646,15 +744,6 @@ pub(crate) async fn hybrid_search_embedded(
                 || super::operations::exclude_project(&c.project, options.exclude_reserved)
             {
                 continue;
-            }
-            if let Some(expected) = &cat_filter {
-                let actual = serde_json::to_value(&c.metadata.category)
-                    .ok()
-                    .and_then(|value| value.as_str().map(str::to_string))
-                    .unwrap_or_default();
-                if actual != *expected {
-                    continue;
-                }
             }
             let keyword_ratio = keyword_match_ratio(&c.document, &keywords);
             let distance = query_embedding
@@ -669,17 +758,37 @@ pub(crate) async fn hybrid_search_embedded(
             if options.on_topic_only && !on_topic {
                 continue;
             }
-            let text_hit = text_score_by_id.contains_key(&id);
-            let vector_hit = vector_distance_by_id
-                .get(&id)
-                .is_some_and(|distance| *distance <= distance_cutoff);
-            let lexical_match = text_hit && keyword_ratio > 0.0;
+            // A chronological hit may have been outside the ranked vector prefix.
+            let vector_hit = vector_hit
+                || (options.recent_first && distance.is_some_and(|d| d <= distance_cutoff));
+            // A close memory that contains a question word is a match on both counts,
+            // even when many other records rank above it in the keyword list.
+            let lexical_match = (text_hit || vector_hit) && keyword_ratio > 0.0;
+            if !lexical_match && (!vector_hit || vector_only_used >= vector_only_budget) {
+                continue;
+            }
+            let mut rank_score = sys.config.fusion_max_score * score;
+            if keyword_ratio == 0.0 {
+                rank_score = rank_score.min(sys.config.no_keyword_score_cap);
+            }
+            let relevance =
+                rank_score + keyword_bonus_from_ratio(keyword_ratio, sys.config.keyword_max_bonus);
+            let prior =
+                importance_bonus(&c.metadata.importance) + type_bonus(&c.metadata.chunk_type);
+            let age = recency_penalty(
+                c.updated_at,
+                sys.config.recency_penalty_rate,
+                sys.config.recency_penalty_cap,
+            );
+            // Preserve absolute scores for task cards and cross-project hints.
+            // For ordering, the type spread (0.083) and age (0.03) together
+            // must not outweigh a strong match (up to 0.18).
+            let absolute = relevance + prior - age;
+            if options.score_above.is_some_and(|floor| absolute <= floor) {
+                continue;
+            }
             if !lexical_match {
-                if vector_hit && vector_only_used < vector_only_budget {
-                    vector_only_used += 1;
-                } else {
-                    continue;
-                }
+                vector_only_used += 1;
             }
             if identifiers
                 .iter()
@@ -687,24 +796,20 @@ pub(crate) async fn hybrid_search_embedded(
             {
                 identifier_matches.insert(id);
             }
-            let mut rank_score = sys.config.fusion_max_score * score;
-            if keyword_ratio == 0.0 {
-                rank_score = rank_score.min(sys.config.no_keyword_score_cap);
+            let candidate = Candidate {
+                chunk: c,
+                score: absolute,
+                on_topic,
+                rank: relevance + prior / 3.0 - age / 10.0,
+            };
+            // Without relevance sorting, weak semantic fallbacks would push a
+            // genuine match off the page just because they were saved later.
+            if options.recent_first && !lexical_match {
+                recent_fallback.push(candidate);
+            } else {
+                items.push(candidate);
             }
-            let final_score = rank_score
-                + keyword_bonus_from_ratio(keyword_ratio, sys.config.keyword_max_bonus)
-                + importance_bonus(&c.metadata.importance)
-                + type_bonus(&c.metadata.chunk_type)
-                - recency_penalty(
-                    c.updated_at,
-                    sys.config.recency_penalty_rate,
-                    sys.config.recency_penalty_cap,
-                );
-            let embedding = c.embedding.clone().unwrap_or_default();
-            let mut item = search_result_item_for(c, final_score, &keywords);
-            item.on_topic = on_topic;
-            items.push((item, embedding));
-            if items.len() >= candidate_limit {
+            if items.len() >= CANDIDATES {
                 break;
             }
         }
@@ -713,28 +818,40 @@ pub(crate) async fn hybrid_search_embedded(
     // shared conversational words. Do not pad named matches with off-topic hits.
     // With no named match, leave the existing semantic fallback intact.
     if !identifier_matches.is_empty() {
-        items.retain(|(item, _)| identifier_matches.contains(&item.id));
+        items.retain(|candidate| identifier_matches.contains(&candidate.chunk.id));
     }
-    items.sort_by(|a, b| {
-        b.0.score
-            .partial_cmp(&a.0.score)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    // Redaction and the excerpt are only worth their cost for returned rows.
+    let into_item = |candidate: Candidate| {
+        let mut item = search_result_item_for(candidate.chunk, candidate.score, &keywords);
+        item.on_topic = candidate.on_topic;
+        item
+    };
+    if options.recent_first {
+        if items.is_empty() {
+            items = recent_fallback;
+        }
+        return (
+            items.into_iter().take(n_results).map(into_item).collect(),
+            None,
+        );
+    }
+    let best_on_topic = items
+        .iter()
+        .filter(|c| c.on_topic)
+        .map(|c| c.score)
+        .reduce(f32::max);
+    items.sort_by(|a, b| b.rank.total_cmp(&a.rank));
     let lambda = sys.config.mmr_lambda;
-    let mut results = if options.recent_first {
-        items.sort_by(|a, b| b.0.timestamp.cmp(&a.0.timestamp));
-        let ranked = items.into_iter().map(|(item, _)| item).collect();
-        diversify_by_project(ranked, n_results)
-    } else if lambda > 0.0 && lambda < 1.0 {
+    let selected = if lambda > 0.0 && lambda < 1.0 {
         mmr_select(items, lambda, n_results)
     } else {
-        let ranked = items.into_iter().map(|(item, _)| item).collect();
-        diversify_by_project(ranked, n_results)
+        diversify_by_project(items, n_results)
     };
-    if !options.durable_only && !options.recent_first {
+    let mut results: Vec<_> = selected.into_iter().map(into_item).collect();
+    if !options.durable_only {
         link_following_capture(&db, &mut results, cat_filter.as_deref());
     }
-    results
+    (results, best_on_topic)
 }
 
 pub(crate) fn search_result_item(c: MemoryChunk, score: f32) -> SearchResultItem {
@@ -879,43 +996,6 @@ fn link_following_capture(
             return;
         }
     }
-}
-
-fn exact_vector_search(query: &[f32], chunks: &[MemoryChunk], limit: usize) -> Vec<(String, f32)> {
-    let query_norm = query.iter().map(|value| value * value).sum::<f32>().sqrt();
-    if query_norm == 0.0 {
-        return Vec::new();
-    }
-    let mut results: Vec<(String, f32)> = chunks
-        .iter()
-        .filter_map(|chunk| {
-            let embedding = chunk.embedding.as_ref()?;
-            if embedding.len() != query.len() {
-                return None;
-            }
-            let norm = embedding
-                .iter()
-                .map(|value| value * value)
-                .sum::<f32>()
-                .sqrt();
-            if norm == 0.0 {
-                return None;
-            }
-            let dot = query
-                .iter()
-                .zip(embedding)
-                .map(|(left, right)| left * right)
-                .sum::<f32>();
-            Some((chunk.id.clone(), 1.0 - dot / (query_norm * norm)))
-        })
-        .collect();
-    results.sort_by(|left, right| {
-        left.1
-            .partial_cmp(&right.1)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    results.truncate(limit);
-    results
 }
 
 fn content_dedup_safe(metadata: &Metadata) -> bool {
@@ -1668,7 +1748,7 @@ pub(crate) async fn build_context_scope(
             ..Default::default()
         };
         let query_embedding = embed_query(&system, &query).await;
-        let memories = hybrid_search_embedded(
+        let (memories, best_on_topic) = hybrid_search_embedded(
             system.clone(),
             &query,
             query_embedding.as_deref(),
@@ -1684,7 +1764,7 @@ pub(crate) async fn build_context_scope(
                 &query,
                 query_embedding.as_deref(),
                 scope,
-                &memories,
+                best_on_topic,
                 options,
                 category,
             )
@@ -2180,57 +2260,24 @@ fn is_korean(text: &str) -> bool {
     text.chars().any(|ch| ('가'..='힣').contains(&ch))
 }
 
-/// Turn ids, oldest first, of every captured transcript session that holds a
-/// candidate. A scoped search already holds every chunk of its projects; an
-/// unscoped one reads ids and order from the database, only for those sessions.
+/// Turn ids, oldest first, from the first to the last candidate of every captured
+/// transcript session. A session with one candidate is left out: only another
+/// candidate can share a score with it. Reads ids and order from the database.
 fn candidate_transcript_sessions(
     db: &crate::storage::Database,
     fused: &[(String, f32)],
-    scoped_by_id: &HashMap<String, MemoryChunk>,
-    scoped: bool,
 ) -> Vec<Vec<String>> {
-    if !scoped {
-        let ids: Vec<String> = fused.iter().map(|(id, _)| id.clone()).collect();
-        let sessions: std::collections::HashSet<TranscriptSession> = db
-            .transcript_sessions_of(&ids)
-            .unwrap_or_default()
-            .into_iter()
-            .collect();
-        return sessions
-            .iter()
-            .filter_map(|session| db.transcript_session_turn_ids(session).ok())
-            .collect();
+    let ids: Vec<String> = fused.iter().map(|(id, _)| id.clone()).collect();
+    let mut sessions: HashMap<TranscriptSession, Vec<String>> = HashMap::new();
+    for (session, created_at) in db.transcript_sessions_of(&ids).unwrap_or_default() {
+        sessions.entry(session).or_default().push(created_at);
     }
-    let wanted: std::collections::HashSet<TranscriptSession> = fused
+    sessions
         .iter()
-        .filter_map(|(id, _)| scoped_by_id.get(id))
-        .filter_map(TranscriptSession::of)
-        .collect();
-    if wanted.is_empty() {
-        return Vec::new();
-    }
-    let session_ids: std::collections::HashSet<&str> = wanted
-        .iter()
-        .map(|session| session.session_id.as_str())
-        .collect();
-    let mut turns: HashMap<TranscriptSession, Vec<(&chrono::DateTime<chrono::Utc>, &str)>> =
-        HashMap::new();
-    for chunk in scoped_by_id.values() {
-        if !session_ids.contains(chunk.metadata.session_id.as_str()) {
-            continue;
-        }
-        if let Some(session) = TranscriptSession::of(chunk).filter(|s| wanted.contains(s)) {
-            turns
-                .entry(session)
-                .or_default()
-                .push((&chunk.created_at, chunk.id.as_str()));
-        }
-    }
-    turns
-        .into_values()
-        .map(|mut order| {
-            order.sort();
-            order.into_iter().map(|(_, id)| id.to_string()).collect()
+        .filter(|(_, times)| times.len() > 1)
+        .filter_map(|(session, times)| {
+            let (first, last) = (times.iter().min()?, times.iter().max()?);
+            db.transcript_session_turn_ids(session, first, last).ok()
         })
         .collect()
 }
@@ -2349,14 +2396,15 @@ fn recency_penalty(created_at: chrono::DateTime<chrono::Utc>, rate: f32, cap: f3
     (days * rate).min(cap)
 }
 
-fn diversify_by_project(items: Vec<SearchResultItem>, limit: usize) -> Vec<SearchResultItem> {
-    let max_per_project = (limit / 2).max(1);
+fn diversify_by_project(items: Vec<Candidate>, limit: usize) -> Vec<Candidate> {
+    // Keep the same project quota as a 20-row page regardless of output size.
+    const MAX_PER_PROJECT: usize = 10;
     let mut counts: HashMap<String, usize> = HashMap::new();
     let mut selected = Vec::new();
     let mut deferred = Vec::new();
     for item in items {
-        let count = counts.entry(item.project.clone()).or_insert(0);
-        if *count < max_per_project {
+        let count = counts.entry(item.chunk.project.clone()).or_insert(0);
+        if *count < MAX_PER_PROJECT {
             *count += 1;
             selected.push(item);
         } else {
@@ -2375,6 +2423,13 @@ fn diversify_by_project(items: Vec<SearchResultItem>, limit: usize) -> Vec<Searc
     selected
 }
 
+struct Candidate {
+    chunk: MemoryChunk,
+    score: f32,
+    on_topic: bool,
+    rank: f32,
+}
+
 /// Maximal Marginal Relevance selection over scored candidates.
 ///
 /// Greedily builds the result list; at each step it picks the candidate that
@@ -2384,21 +2439,14 @@ fn diversify_by_project(items: Vec<SearchResultItem>, limit: usize) -> Vec<Searc
 /// most-relevant candidate, so top-1 relevance is preserved; subsequent picks
 /// trade a little relevance for diversity. `lambda` is expected in (0, 1);
 /// callers gate on that range. Candidates must be pre-sorted by score desc.
-fn mmr_select(
-    mut candidates: Vec<(SearchResultItem, Vec<f32>)>,
-    lambda: f32,
-    n: usize,
-) -> Vec<SearchResultItem> {
+fn mmr_select(mut candidates: Vec<Candidate>, lambda: f32, n: usize) -> Vec<Candidate> {
     let limit = n.min(candidates.len());
     if limit <= 1 {
-        return candidates
-            .into_iter()
-            .take(limit)
-            .map(|(it, _)| it)
-            .collect();
+        candidates.truncate(limit);
+        return candidates;
     }
-    let max_rel = candidates.first().map(|(it, _)| it.score).unwrap_or(0.0);
-    let min_rel = candidates.last().map(|(it, _)| it.score).unwrap_or(0.0);
+    let max_rel = candidates[0].rank;
+    let min_rel = candidates[candidates.len() - 1].rank;
     let span = max_rel - min_rel;
     let norm = |s: f32| {
         if span.abs() <= f32::EPSILON {
@@ -2408,33 +2456,39 @@ fn mmr_select(
         }
     };
 
-    let mut selected: Vec<(SearchResultItem, Vec<f32>)> = Vec::with_capacity(limit);
+    fn embedding_of(candidate: &Candidate) -> &[f32] {
+        candidate.chunk.embedding.as_deref().unwrap_or_default()
+    }
+
+    let mut selected = Vec::with_capacity(limit);
     selected.push(candidates.remove(0));
+    // Highest similarity of each remaining candidate to the selected ones so far.
+    let mut max_sims = vec![0.0_f32; candidates.len()];
     while selected.len() < limit && !candidates.is_empty() {
         let mut best_idx = 0usize;
         let mut best_mmr = f32::MIN;
-        for (i, (cand, emb)) in candidates.iter().enumerate() {
+        let newest = embedding_of(&selected[selected.len() - 1]);
+        for (i, (candidate, max_sim)) in candidates.iter().zip(&mut max_sims).enumerate() {
             // A candidate with no embedding has unknown similarity; deny it the
             // diversity bonus (treat as fully redundant) so a missing vector
             // can't masquerade as "maximally diverse" and jump genuinely
             // relevant chunks. It can still be selected on relevance alone.
-            let max_sim = if emb.is_empty() {
+            let embedding = embedding_of(candidate);
+            *max_sim = if embedding.is_empty() {
                 1.0
             } else {
-                selected
-                    .iter()
-                    .map(|(_, sel_emb)| crate::similarity::cosine(emb, sel_emb))
-                    .fold(0.0_f32, f32::max)
+                max_sim.max(crate::similarity::cosine(embedding, newest))
             };
-            let mmr = lambda * norm(cand.score) - (1.0 - lambda) * max_sim;
+            let mmr = lambda * norm(candidate.rank) - (1.0 - lambda) * *max_sim;
             if mmr > best_mmr {
                 best_mmr = mmr;
                 best_idx = i;
             }
         }
+        max_sims.remove(best_idx);
         selected.push(candidates.remove(best_idx));
     }
-    selected.into_iter().map(|(it, _)| it).collect()
+    selected
 }
 
 #[cfg(test)]
@@ -2894,8 +2948,6 @@ mod ranking_sanity_tests {
             add_turn(&system, "nb-2", "s1", "/work", "e6", case.other_project).await;
         remember_all(&system, "nb", &[case.saved]).await;
         let keywords = crate::search::extract_keywords(case.question, 2);
-        // Scoped: neighbours come from the chunks in memory. Unscoped: from
-        // the database.
         for project in ["nb", ""] {
             let [before, after] =
                 scores_without_and_with_share(&system, case.question, project).await;
@@ -4098,6 +4150,300 @@ pub(crate) mod test_support {
         );
     }
 
+    #[tokio::test]
+    async fn search_filters_and_recent_order_precede_both_candidate_limits() -> anyhow::Result<()> {
+        let (_tmp, system) = build_system().await;
+        let query = "everglade";
+        let now = chrono::Utc::now();
+        {
+            let sys = system.read().await;
+            let vector = sys.embedder.encode_query(query)?;
+            for i in 0..204 {
+                let mut chunk = MemoryChunk {
+                    id: format!("turn-{i:03}"),
+                    project: "sea".into(),
+                    document: query.into(),
+                    embedding: Some(vector.clone()),
+                    metadata: Metadata::default(),
+                    created_at: now,
+                    updated_at: now - chrono::Duration::minutes(203 - i),
+                };
+                match i {
+                    0 => chunk.project = "shore".into(),
+                    // Only a vector hit (no matching token) and only a text hit, respectively.
+                    200 | 201 => {
+                        chunk.metadata.category = MemoryCategory::Correction;
+                        if i == 200 {
+                            chunk.metadata.chunk_type = ChunkType::Consolidated;
+                            chunk.document = "everglades".into();
+                        } else {
+                            chunk.metadata.chunk_type = ChunkType::Manual;
+                            chunk.document = format!("{query} {}", "cartography ".repeat(100));
+                            chunk.embedding = None;
+                        }
+                    }
+                    202 => chunk.metadata.sensitive = true,
+                    203 => chunk.document = "unrelated shipping schedule".into(),
+                    _ => {}
+                }
+                sys.db.write().await.insert_chunk(&chunk)?;
+            }
+            sys.sync_pending_indexes().await?;
+        }
+        for project in ["sea", "all"] {
+            for (durable_only, category, recent_first) in [
+                (true, None, false),
+                (false, Some(" Correction "), false),
+                (false, None, true),
+                (true, Some("correction"), true),
+            ] {
+                let rows = run_hybrid_search(
+                    system.clone(),
+                    query,
+                    project,
+                    50,
+                    SearchOptions {
+                        durable_only,
+                        recent_first,
+                        ..Default::default()
+                    },
+                    category.map(str::to_string),
+                )
+                .await;
+                let mut ids: Vec<_> = rows.iter().map(|item| item.id.as_str()).collect();
+                if recent_first {
+                    assert!(
+                        ids.starts_with(&["turn-201", "turn-200"]),
+                        "{project}: {ids:?}"
+                    );
+                    assert!(
+                        rows.windows(2)
+                            .all(|pair| pair[0].timestamp >= pair[1].timestamp)
+                    );
+                }
+                if durable_only || category.is_some() {
+                    ids.sort_unstable();
+                    assert_eq!(ids, ["turn-200", "turn-201"], "{project}");
+                } else {
+                    assert_eq!(ids.len(), 50);
+                }
+            }
+        }
+        let vector = system.read().await.embedder.encode_query(query)?;
+        // A newer fallback with no question words must not displace a direct match.
+        let (direct, _) = hybrid_search_embedded(
+            system.clone(),
+            "everglade cranberry",
+            Some(&vector),
+            &SearchScope::All,
+            1,
+            SearchOptions {
+                recent_first: true,
+                ..Default::default()
+            },
+            None,
+        )
+        .await;
+        assert_eq!(direct[0].id, "turn-201");
+        // With no words in common the fallback must itself be newest first,
+        // not whichever tied vectors happened to be in the first eighty.
+        let (recent, _) = hybrid_search_embedded(
+            system,
+            "wetland preserve",
+            Some(&vector),
+            &SearchScope::All,
+            3,
+            SearchOptions {
+                recent_first: true,
+                ..Default::default()
+            },
+            None,
+        )
+        .await;
+        assert_eq!(recent[0].id, "turn-203");
+        Ok(())
+    }
+
+    /// The saved answer ranks below the top 20 by vector and below the top 80
+    /// by text. It must still be found when the caller only asks for three.
+    #[tokio::test]
+    async fn conversation_turns_do_not_crowd_out_a_saved_memory() -> anyhow::Result<()> {
+        let (_tmp, system) = build_system().await;
+        let query = "kestrel migration rollback owner";
+        let now = chrono::Utc::now();
+        let chunk =
+            |id: String, project: &str, document: String, cosine: f32, chunk_type| MemoryChunk {
+                id,
+                project: project.into(),
+                document,
+                embedding: Some(vec![cosine, (1.0 - cosine * cosine).sqrt()]),
+                metadata: Metadata {
+                    chunk_type,
+                    ..Metadata::default()
+                },
+                created_at: now,
+                updated_at: now,
+            };
+        let mut chunks = vec![chunk(
+            "saved".into(),
+            "playbook",
+            format!(
+                "Dana owns the kestrel service. {}",
+                "Notes on the on-call week and the handover. ".repeat(20)
+            ),
+            0.90,
+            ChunkType::Manual,
+        )];
+        for index in 0..35 {
+            chunks.push(chunk(
+                format!("close-turn-{index}"),
+                "chat",
+                format!("Assistant answered: noted, item {index}."),
+                0.95,
+                ChunkType::AutoLog,
+            ));
+        }
+        for index in 0..100 {
+            chunks.push(chunk(
+                format!("wordy-turn-{index}"),
+                "chat",
+                format!("User said: kestrel kestrel, turn {index}"),
+                0.2,
+                ChunkType::AutoLog,
+            ));
+        }
+        {
+            let sys = system.read().await;
+            for chunk in &chunks {
+                sys.db.write().await.insert_chunk(chunk)?;
+            }
+            sys.sync_pending_indexes().await?;
+        }
+        for scope in [
+            SearchScope::All,
+            SearchScope::Projects {
+                primary: "chat".into(),
+                allowed: vec!["chat".into(), "playbook".into()],
+            },
+        ] {
+            let mut expected = Vec::new();
+            for n in [20, 10, 3] {
+                let (results, _) = hybrid_search_embedded(
+                    system.clone(),
+                    query,
+                    Some(&[1.0, 0.0]),
+                    &scope,
+                    n,
+                    SearchOptions::default(),
+                    None,
+                )
+                .await;
+                let ids: Vec<_> = results.into_iter().map(|item| item.id).collect();
+                assert_eq!(ids[0], "saved", "{scope:?}, n={n}");
+                if n == 20 {
+                    expected = ids;
+                } else {
+                    assert_eq!(ids, expected[..n], "{scope:?}, n={n}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_old_exact_answer_beats_a_recent_saved_word_match() -> anyhow::Result<()> {
+        let (_tmp, system) = build_system().await;
+        let query = "lighthouse copper awning repair invoice approval";
+        let now = chrono::Utc::now();
+        let old = now - chrono::Duration::days(90);
+        let answer = MemoryChunk {
+            id: "answer".into(),
+            project: "repairs".into(),
+            document: query.into(),
+            embedding: Some(vec![1.0, 0.0]),
+            metadata: Metadata::default(),
+            created_at: old,
+            updated_at: old,
+        };
+        let distraction = MemoryChunk {
+            id: "recent".into(),
+            document: "Copper is a popular colour for autumn decorations".into(),
+            embedding: None,
+            metadata: Metadata {
+                chunk_type: ChunkType::Manual,
+                importance: Importance::Knowledge,
+                ..Metadata::default()
+            },
+            created_at: now,
+            updated_at: now,
+            ..answer.clone()
+        };
+        {
+            let sys = system.read().await;
+            for chunk in [&answer, &distraction] {
+                sys.db.write().await.insert_chunk(chunk)?;
+            }
+            sys.sync_pending_indexes().await?;
+        }
+        let (results, _) = hybrid_search_embedded(
+            system,
+            query,
+            Some(&[1.0, 0.0]),
+            &SearchScope::All,
+            2,
+            SearchOptions::default(),
+            None,
+        )
+        .await;
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].id, answer.id);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_large_scope_ranks_the_same_from_memory_and_from_sqlite() -> anyhow::Result<()> {
+        let (_tmp, system) = build_system().await;
+        let sys = system.read().await;
+        let db = sys.db.read().await;
+        let now = chrono::Utc::now();
+        let row = |n: usize, project: &str, angle: f32| MemoryChunk {
+            id: format!("{project}-{n:04}"),
+            project: project.into(),
+            document: "row".into(),
+            embedding: Some(vec![angle.cos(), angle.sin()]),
+            metadata: Metadata::default(),
+            created_at: now,
+            updated_at: now,
+        };
+        // Six rows of the scope share each angle, so a tie crosses the cutoff.
+        for n in 0..150 {
+            let project = ["wide", "wide", "other"][n % 3];
+            db.insert_chunk(&row(n, project, (n / 9) as f32 * 0.01))?;
+        }
+        sys.sync_pending_indexes().await?;
+        let (query, wide) = ([0.9f32, 0.3], ["wide".to_string()]);
+        let both = async || -> anyhow::Result<_> {
+            Ok((
+                nearest_in_projects(&sys, &db, &wide, &query).await?,
+                db.nearest_chunks(&wide, &query, CANDIDATES)?,
+            ))
+        };
+        let (memory, stored) = both().await?;
+        assert_eq!(memory.len(), CANDIDATES);
+        assert_eq!(memory, stored);
+        // Not in memory yet: a new best row, a moved one and a deleted one.
+        db.insert_chunk(&row(9999, "wide", 0.3f32.atan2(0.9)))?;
+        let moved: usize = memory[0].0[5..].parse()?;
+        db.insert_chunk(&row(moved, "wide", 3.0))?;
+        db.delete_chunk(&memory[1].0)?;
+        let (queued, stored) = both().await?;
+        assert_eq!(queued, stored);
+        assert_eq!(queued[0].0, "wide-9999");
+        sys.sync_pending_indexes().await?;
+        assert_eq!(both().await?.0, stored);
+        Ok(())
+    }
+
     /// Controlled embeddings isolate candidate admission from model quality and ranking.
     #[tokio::test]
     async fn lexical_distractor_does_not_suppress_exact_vector_candidate() {
@@ -4117,14 +4463,19 @@ pub(crate) mod test_support {
         };
         {
             let sys = system.read().await;
-            let vector = exact_vector_search(&embedding, std::slice::from_ref(&target), 5);
-            assert_eq!(vector[0].0, target.id);
-            assert!(vector[0].1 <= sys.config.distance_cutoff);
             assert_eq!(
                 keyword_match_ratio(&target.document, &crate::search::extract_keywords(query, 2)),
                 0.0
             );
             sys.db.write().await.insert_chunk(&target).unwrap();
+            let vector = sys
+                .db
+                .read()
+                .await
+                .nearest_chunks(std::slice::from_ref(&target.project), &embedding, 5)
+                .unwrap();
+            assert_eq!(vector[0].0, target.id);
+            assert!(vector[0].1 <= sys.config.distance_cutoff);
             sys.add_text_doc(&target.id, &target.project, &target.document)
                 .await
                 .unwrap();
@@ -4284,44 +4635,40 @@ pub(crate) mod test_support {
 
     #[test]
     fn mmr_select_breaks_up_near_duplicates() {
-        let item = |id: &str, score: f32| SearchResultItem {
-            evidence: None,
-            id: id.to_string(),
-            doc_len: 0,
-            project: "p".to_string(),
-            document: String::new(),
-            score,
-            timestamp: String::new(),
-            chunk_type: String::new(),
-            importance: String::new(),
-            category: String::new(),
-            memory_kind: "record".to_string(),
-            approach: None,
-            confidence: None,
-            following_id: None,
-            adapter: String::new(),
-            on_topic: false,
-        };
         let dup = vec![1.0f32, 0.0, 0.0];
         let other = vec![0.0f32, 1.0, 0.0];
+        let candidate = |id: &str, rank, embedding| Candidate {
+            chunk: MemoryChunk {
+                id: id.to_string(),
+                project: "p".to_string(),
+                document: String::new(),
+                embedding: Some(embedding),
+                metadata: Metadata::default(),
+                created_at: chrono::Utc::now(),
+                updated_at: chrono::Utc::now(),
+            },
+            score: rank,
+            on_topic: false,
+            rank,
+        };
         let make = || {
             vec![
-                (item("a", 1.00), dup.clone()),
-                (item("b", 0.99), dup.clone()),
-                (item("c", 0.98), dup.clone()),
-                (item("d", 0.80), other.clone()),
+                candidate("a", 1.00, dup.clone()),
+                candidate("b", 0.99, dup.clone()),
+                candidate("c", 0.98, dup.clone()),
+                candidate("d", 0.80, other.clone()),
             ]
         };
         // Pure relevance (lambda ~1): the three near-duplicates win.
         let rel: Vec<String> = mmr_select(make(), 0.99, 3)
             .into_iter()
-            .map(|i| i.id)
+            .map(|i| i.chunk.id)
             .collect();
         assert_eq!(rel, vec!["a", "b", "c"]);
         // Balanced MMR breaks the dup run and surfaces the distinct doc.
         let mmr: Vec<String> = mmr_select(make(), 0.5, 3)
             .into_iter()
-            .map(|i| i.id)
+            .map(|i| i.chunk.id)
             .collect();
         assert!(
             mmr.contains(&"d".to_string()),

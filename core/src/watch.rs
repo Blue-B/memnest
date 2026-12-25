@@ -14,9 +14,10 @@
 //! Hosts are recognised by the shape of a line rather than by the directory it
 //! sits in, so `--path` can point at a transcript anywhere.
 //!
-//! Like `tail -f`, a file seen for the first time is followed from its end.
-//! Historical transcripts are only imported when `backfill` is set, so turning
-//! the watcher on cannot flood the store with months of old sessions.
+//! Start at the end of existing files unless `backfill` is set. A new session
+//! created while watching is read from its first turn, even between polls.
+
+pub mod search;
 
 use crate::models::{ChunkType, Importance, Metadata};
 use crate::redaction::redact_text;
@@ -25,8 +26,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Seek, SeekFrom};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{File, Metadata as FileMetadata};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -45,8 +47,8 @@ const MAX_JSONL_LINE_BYTES: usize = 16 * 1024 * 1024;
 /// transcript is spread across cycles instead of loaded at once.
 const MAX_BYTES_PER_CYCLE: u64 = 4 * 1024 * 1024;
 
-/// Lines inspected when recovering a pi session header mid-file.
-const HEADER_SCAN_LINES: usize = 200;
+/// Look ahead from a new Claude prompt, not from the start of the transcript.
+const PROMPT_SCAN_LINES: usize = 200;
 
 const STATE_FILE: &str = "watch-state.json";
 const STATE_VERSION: u32 = 2;
@@ -86,6 +88,39 @@ impl Event {
         }
     }
 
+    /// Byte positions move when pi prunes old images. Include role and text
+    /// because a few writers reuse IDs, and never persist the text itself.
+    fn turn_key(&self, offset: u64) -> String {
+        let mut hash = Sha256::new();
+        for part in [self.host, &self.session_id, self.role, &self.text] {
+            hash.update(part.as_bytes());
+            hash.update([0]);
+        }
+        match self.host_event_id.as_deref().filter(|id| !id.is_empty()) {
+            Some(id) => hash.update(id.as_bytes()),
+            None => hash.update(offset.to_le_bytes()),
+        }
+        format!("{:x}", hash.finalize())[..32].to_owned()
+    }
+
+    fn assign_identity(
+        &mut self,
+        identity: &str,
+        offset: u64,
+        state: &FileState,
+    ) -> Option<String> {
+        let key = self.turn_key(offset);
+        self.event_id = format!("file-{identity}:{offset}");
+        if offset < state.rewrite_until {
+            if state.seen.contains(&key) {
+                return None;
+            }
+            // A new turn may occupy an old, server-deduplicated offset.
+            self.event_id.push_str(&format!(":{key}"));
+        }
+        Some(key)
+    }
+
     /// Render deterministic ordered chunks after credential redaction. No
     /// conversation text is discarded, including turns larger than one chunk.
     fn documents(&self) -> Vec<String> {
@@ -99,6 +134,55 @@ impl Event {
             .into_iter()
             .map(|part| format!("{label}: {part}"))
             .collect()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+enum ClaudeSource {
+    Waiting(DateTime<Utc>),
+    Replay,
+    PiBridge,
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Checkpoint {
+    modified: Option<DateTime<Utc>>,
+    created: Option<DateTime<Utc>>,
+    #[cfg(unix)]
+    #[serde(default)]
+    inode: u64,
+    boundary: String,
+}
+
+impl Checkpoint {
+    fn new(meta: &FileMetadata, boundary: String) -> Self {
+        Self {
+            modified: meta.modified().ok().map(Into::into),
+            created: meta.created().ok().map(Into::into),
+            #[cfg(unix)]
+            inode: std::os::unix::fs::MetadataExt::ino(meta),
+            boundary,
+        }
+    }
+
+    fn same_file(&self, meta: &FileMetadata) -> bool {
+        #[cfg(unix)]
+        if self.inode != std::os::unix::fs::MetadataExt::ino(meta) {
+            return false;
+        }
+        self.created == meta.created().ok().map(Into::into)
+    }
+
+    fn unchanged(&self, meta: &FileMetadata) -> bool {
+        // Coarse filesystem clocks can give two rapid rewrites the same mtime.
+        meta.modified().is_ok_and(|mtime| {
+            Some(mtime.into()) == self.modified
+                && mtime
+                    .elapsed()
+                    .is_ok_and(|age| age >= Duration::from_secs(2))
+                && self.same_file(meta)
+        })
     }
 }
 
@@ -116,6 +200,49 @@ struct FileState {
     sidechain: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     header_scanned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    forked_at: Option<DateTime<Utc>>,
+    #[serde(skip)]
+    pi_run: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    claude_source: Option<ClaudeSource>,
+    // Keep a short-lived app's first prompt available if its file disappears.
+    // Conversation text never belongs in the persistent watch cursor.
+    #[serde(skip)]
+    deferred: Option<Box<Pending>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    checkpoint: Option<Checkpoint>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    seen: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    rewrite_until: u64,
+}
+
+impl FileState {
+    fn waiting(&self) -> bool {
+        matches!(self.claude_source, Some(ClaudeSource::Waiting(since))
+            if (0..5).contains(&(Utc::now() - since).num_seconds()))
+    }
+
+    fn for_path(path: &Path) -> Self {
+        // pi-subagents nests workers under <parent>/<uuid>/run-<n>/, even
+        // when the worker header has no parentSession. Forks are siblings.
+        let pi_run = path.parent().is_some_and(|dir| {
+            dir.file_name()
+                .and_then(|s| s.to_str())
+                .and_then(|s| s.strip_prefix("run-"))
+                .is_some_and(|n| n.parse::<u64>().is_ok())
+                && dir
+                    .parent()
+                    .and_then(Path::file_name)
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+        });
+        Self {
+            pi_run,
+            ..Default::default()
+        }
+    }
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -138,10 +265,20 @@ fn is_zero(value: &u64) -> bool {
 
 /// A parsed line and the offset that reading it reaches. `event` is `None` for
 /// lines that carry no storable turn; their offset still has to advance.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq)]
 struct Pending {
     end_offset: u64,
     event: Option<Event>,
+    turn_key: Option<String>,
+}
+
+impl Pending {
+    fn commit(self, state: &mut FileState) {
+        if let Some(key) = self.turn_key {
+            state.seen.insert(key);
+        }
+        state.offset = self.end_offset;
+    }
 }
 
 fn split_chars(text: &str, max_chars: usize) -> Vec<String> {
@@ -180,15 +317,17 @@ fn strip_reminders(text: &str) -> String {
 /// Pull conversation text out of a message body, dropping every part that is
 /// machinery: reasoning traces, tool calls, tool output, images. Those are the
 /// parts that made the pi extension's AutoLog unreadable.
-fn message_text(message: &Value, text_part: &str) -> String {
+fn message_text(message: &Value, pi: bool) -> String {
     let content = message.get("content");
     let raw = match content {
         // Some turns store the body as a bare string.
         Some(Value::String(text)) => text.clone(),
         Some(Value::Array(parts)) => parts
             .iter()
-            .filter(|part| part.get("type").and_then(Value::as_str) == Some(text_part))
+            .filter(|part| part.get("type").and_then(Value::as_str) == Some("text"))
             .filter_map(|part| part.get("text").and_then(Value::as_str))
+            // pi-prune-old-images replaces image parts with this exact marker.
+            .filter(|text| !pi || *text != "[image removed after compaction]")
             .collect::<Vec<_>>()
             .join("\n"),
         _ => String::new(),
@@ -225,7 +364,7 @@ fn parse_claude_code(line: &Value) -> Option<Event> {
     }
     // A `user` line whose parts are all tool_result is tool output wearing the
     // user role; keeping only `text` parts drops it.
-    let text = message_text(message, "text");
+    let text = message_text(message, false);
     if !is_storable(&text) {
         return None;
     }
@@ -248,10 +387,50 @@ fn parse_claude_code(line: &Value) -> Option<Event> {
     })
 }
 
+/// The bridge writes old turns with cc-session-io, then resumes via the SDK.
+/// `sdk-ts` alone says nothing about which app owns a conversation.
+fn claude_source(line: &Value) -> Option<ClaudeSource> {
+    match (line["entrypoint"].as_str()?, line["type"].as_str()?) {
+        ("cli", "assistant")
+            if line["requestId"].as_str()?.starts_with("req_syn_")
+                && line["message"]["id"].as_str()?.starts_with("msg_syn_") =>
+        {
+            Some(ClaudeSource::Replay)
+        }
+        ("cli", "user") if line["promptId"].is_string() => Some(ClaudeSource::Other),
+        ("sdk-ts", "attachment") if line["attachment"]["type"] == "prompt_snapshot" => {
+            let pi = line["attachment"]["systemPrompt"]
+                .as_array()?
+                .iter()
+                .filter_map(Value::as_str)
+                .any(|s| {
+                    s.contains("inside pi, a coding agent harness")
+                        || (s.contains("<active_agent name=")
+                            && s.contains("Intercom orchestration channel:"))
+                });
+            Some(if pi {
+                ClaudeSource::PiBridge
+            } else {
+                ClaudeSource::Other
+            })
+        }
+        _ => None,
+    }
+}
+
 /// pi: `type` is always `message` and the role sits inside. `toolResult` is a
 /// role of its own, which keeps tool output out without inspecting parts.
 fn parse_pi(line: &Value, state: &FileState) -> Option<Event> {
-    if state.sidechain || line.get("type").and_then(Value::as_str) != Some("message") {
+    if state.pi_run
+        || state.sidechain
+        || line.get("type").and_then(Value::as_str) != Some("message")
+    {
+        return None;
+    }
+    // /fork preserves the original timestamps on the copied branch.
+    if let Some(start) = state.forked_at
+        && timestamp(line).is_some_and(|at| at < start)
+    {
         return None;
     }
     let message = line.get("message")?;
@@ -260,7 +439,7 @@ fn parse_pi(line: &Value, state: &FileState) -> Option<Event> {
         Some("assistant") => "assistant",
         _ => return None,
     };
-    let text = message_text(message, "text");
+    let text = message_text(message, true);
     if !is_storable(&text) {
         return None;
     }
@@ -312,12 +491,7 @@ fn parse_codex(line: &Value, state: &FileState) -> Option<Event> {
 /// Recognise the host from the line itself, so a transcript found anywhere is
 /// handled the same way. Header lines update the cached session identity.
 fn parse_value(line: &Value, state: &mut FileState) -> Option<Event> {
-    if let Some(header) = transcript_header(line) {
-        let (session_id, cwd, sidechain) = header;
-        state.session_id = session_id;
-        state.cwd = cwd;
-        state.sidechain = sidechain;
-        state.header_scanned = true;
+    if transcript_header(line, state) {
         return None;
     }
     if let Some(event) = parse_claude_code(line) {
@@ -337,72 +511,146 @@ fn parse_line(raw: &str, state: &mut FileState) -> Option<Event> {
     parse_value(&line, state)
 }
 
-/// pi and Codex open transcripts with a line holding session identity.
-fn transcript_header(line: &Value) -> Option<(Option<String>, Option<String>, bool)> {
-    match line.get("type").and_then(Value::as_str) {
-        Some("session") => Some((
-            line.get("id").and_then(Value::as_str).map(str::to_string),
-            line.get("cwd")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-                .filter(|cwd| !cwd.is_empty()),
-            line.get("parentSession")
-                .or_else(|| line.get("parentSessionId"))
-                .or_else(|| line.get("parent_session_id"))
-                .and_then(Value::as_str)
-                .is_some_and(|id| !id.is_empty()),
-        )),
-        Some("session_meta") => {
-            let payload = line.get("payload")?;
-            let thread_source = payload
-                .get("thread_source")
-                .map(Value::to_string)
-                .unwrap_or_default()
-                .to_ascii_lowercase();
-            Some((
-                payload
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
-                payload
-                    .get("cwd")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-                    .filter(|cwd| !cwd.is_empty()),
-                thread_source.contains("subagent")
-                    || thread_source.contains("sub_agent")
-                    || thread_source.contains("parent_thread_id"),
-            ))
-        }
-        _ => None,
+fn timestamp(line: &Value) -> Option<DateTime<Utc>> {
+    line.get("timestamp")?.as_str()?.parse().ok()
+}
+
+fn codex_subagent(source: &Value) -> bool {
+    let child = |name: &str| {
+        name.eq_ignore_ascii_case("subagent")
+            || name.eq_ignore_ascii_case("sub_agent")
+            || name == "parent_thread_id"
+    };
+    match source {
+        Value::String(kind) => child(kind),
+        Value::Object(fields) => fields
+            .iter()
+            .any(|(key, value)| !value.is_null() && (child(key) || codex_subagent(value))),
+        _ => false,
     }
 }
 
-/// Recover session identity when reading resumes past the header line.
-fn scan_header(path: &Path) -> Option<(Option<String>, Option<String>, bool)> {
-    let file = std::fs::File::open(path).ok()?;
+/// pi and Codex open transcripts with a line holding session identity.
+fn transcript_header(line: &Value, state: &mut FileState) -> bool {
+    let header = match line.get("type").and_then(Value::as_str) {
+        Some("session") => {
+            let parent = line
+                .get("parentSession")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty());
+            // A fork names a transcript, not a parent id. Never open a path from JSON.
+            let fork =
+                parent.is_some_and(|s| Path::new(s).extension().is_some_and(|ext| ext == "jsonl"));
+            state.forked_at = if fork { timestamp(line) } else { None };
+            state.sidechain = state.pi_run
+                || (parent.is_some() && !fork)
+                || line
+                    .get("parentSessionId")
+                    .or_else(|| line.get("parent_session_id"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| !id.is_empty());
+            line
+        }
+        Some("session_meta") => {
+            let Some(payload) = line.get("payload") else {
+                return false;
+            };
+            state.sidechain =
+                codex_subagent(&payload["source"]) || codex_subagent(&payload["thread_source"]);
+            payload
+        }
+        _ => return false,
+    };
+    state.session_id = header.get("id").and_then(Value::as_str).map(str::to_string);
+    state.cwd = header
+        .get("cwd")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    state.header_scanned = true;
+    true
+}
+
+/// Existing history is already accounted for, not a backlog. Recover its turn
+/// IDs and the last SDK snapshot (possibly after a very long CLI replay) once.
+fn scan_prefix(file: &mut File, state: &mut FileState) -> Result<()> {
     let mut reader = BufReader::new(file);
     let mut buf = Vec::new();
-    for _ in 0..HEADER_SCAN_LINES {
-        let line = read_bounded_line(&mut reader, &mut buf, MAX_JSONL_LINE_BYTES).ok()?;
-        if line.bytes_read == 0 || !line.complete {
+    let mut offset = 0;
+    let previous = state.session_id.clone();
+    while offset < state.offset {
+        let line = read_bounded_line(&mut reader, &mut buf, MAX_JSONL_LINE_BYTES)?;
+        if !line.complete || offset + line.bytes_read > state.offset {
             break;
         }
+        let start = offset;
+        offset += line.bytes_read;
         if line.oversized {
             continue;
         }
         let Ok(line) = serde_json::from_slice::<Value>(&buf) else {
             continue;
         };
-        if let Some(header) = transcript_header(&line) {
-            return Some(header);
+        if let Some(source) = claude_source(&line) {
+            state.claude_source = Some(source);
         }
-        // A Claude Code line carries the same facts on its face.
-        if let Some(event) = parse_claude_code(&line) {
-            return Some((Some(event.session_id), event.cwd, false));
+        let event = parse_value(&line, state);
+        if previous.is_some() && state.session_id.is_some() && previous != state.session_id {
+            // A different session already occupied this path before upgrade.
+            state.offset = 0;
+            return Ok(());
+        }
+        if let Some(event) = event {
+            state.seen.insert(event.turn_key(start));
         }
     }
-    None
+    state.offset = offset;
+    state.header_scanned = true;
+    Ok(())
+}
+
+/// Check both the header and the last committed bytes without re-reading the
+/// whole file on every append. A rename can preserve either or both windows.
+fn boundary(file: &mut File, offset: u64) -> Result<String> {
+    let mut buf = [0u8; 512];
+    let n = offset.min(buf.len() as u64) as usize;
+    let mut hash = Sha256::new();
+    for start in [0, offset - n as u64] {
+        file.seek(SeekFrom::Start(start))?;
+        file.read_exact(&mut buf[..n])?;
+        hash.update(&buf[..n]);
+    }
+    Ok(format!("{:x}", hash.finalize())[..32].to_owned())
+}
+
+fn prepare_cursor(
+    path: &Path,
+    file: &mut File,
+    meta: &FileMetadata,
+    state: &mut FileState,
+) -> Result<()> {
+    state.pi_run = FileState::for_path(path).pi_run;
+    let Some(mark) = &state.checkpoint else {
+        // Excluded pi workers have no visible history to fingerprint.
+        if state.offset > 0 && !(state.pi_run && state.offset == meta.len()) {
+            scan_prefix(file, state)?;
+        }
+        return Ok(());
+    };
+    if meta.len() < state.offset
+        || !mark.same_file(meta)
+        || (meta.len() == state.offset && mark.modified != meta.modified().ok().map(Into::into))
+        || mark.boundary != boundary(file, state.offset)?
+    {
+        // Forget the old session and parser state, but remember acknowledged
+        // and intentionally skipped turns even across a truncate-to-zero.
+        *state = FileState {
+            rewrite_until: state.rewrite_until.max(state.offset).max(meta.len()),
+            seen: std::mem::take(&mut state.seen),
+            ..FileState::for_path(path)
+        };
+    }
+    Ok(())
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -486,30 +734,89 @@ fn file_identity(path: &Path) -> String {
     digest[..32].to_string()
 }
 
+/// The first prompt precedes Claude's provenance records. Inspect the bounded
+/// opening batch before sending it, not just the prompt's own entrypoint.
+fn classify_claude(
+    path: &Path,
+    offset: u64,
+    sdk: bool,
+    previous: Option<ClaudeSource>,
+) -> Result<ClaudeSource> {
+    let mut file = std::fs::File::open(path)?;
+    file.seek(SeekFrom::Start(offset))?;
+    let mut reader = BufReader::new(file);
+    let mut buf = Vec::new();
+    let mut bytes = 0;
+    let previous = previous.filter(|source| *source != ClaudeSource::Replay);
+    for _ in 0..PROMPT_SCAN_LINES {
+        let record = read_bounded_line(&mut reader, &mut buf, MAX_JSONL_LINE_BYTES)?;
+        if !record.complete {
+            return Ok(previous.unwrap_or_else(|| ClaudeSource::Waiting(Utc::now())));
+        }
+        if record.oversized {
+            break;
+        }
+        bytes += record.bytes_read;
+        if let Ok(line) = serde_json::from_slice::<Value>(&buf)
+            && !(sdk && line["entrypoint"] == "cli")
+        {
+            if let Some(source) = claude_source(&line) {
+                // A user-only replay has no synthetic assistant to identify it.
+                return Ok(match (sdk, source) {
+                    (false, ClaudeSource::PiBridge) => ClaudeSource::Replay,
+                    _ => source,
+                });
+            }
+            if line["type"] == "assistant" {
+                break;
+            }
+        }
+        if bytes >= MAX_BYTES_PER_CYCLE {
+            break;
+        }
+    }
+    Ok(match previous {
+        Some(ClaudeSource::PiBridge) => ClaudeSource::PiBridge,
+        _ => ClaudeSource::Other,
+    })
+}
+
+fn parse_pending(
+    path: &Path,
+    offset: u64,
+    line: &Value,
+    state: &mut FileState,
+) -> Result<Option<Event>> {
+    if let Some(entrypoint @ ("cli" | "sdk-ts")) = line["entrypoint"].as_str() {
+        let sdk = entrypoint == "sdk-ts";
+        if let Some(source) = claude_source(line) {
+            state.claude_source = Some(source);
+        } else if matches!(state.claude_source, None | Some(ClaudeSource::Waiting(_)))
+            || (sdk && state.claude_source == Some(ClaudeSource::Replay))
+            || (sdk && line["type"] == "user" && parse_claude_code(line).is_some())
+        {
+            // A resumed SDK session can belong to a different app.
+            state.claude_source = Some(classify_claude(path, offset, sdk, state.claude_source)?);
+        }
+        if matches!(
+            (state.claude_source, sdk),
+            (Some(ClaudeSource::Replay), false) | (Some(ClaudeSource::PiBridge), true)
+        ) {
+            state.header_scanned = true;
+            return Ok(None);
+        }
+    }
+    Ok(parse_value(line, state))
+}
+
 /// Read whatever has been appended since the last successful send. Only whole
 /// lines are returned: a transcript is appended to while we read it, and half a
 /// line now would be a lost line later.
-fn read_pending(path: &Path, state: &mut FileState) -> Result<Vec<Pending>> {
-    let file = std::fs::File::open(path)?;
-    let len = file.metadata()?.len();
-    if len < state.offset {
-        // Rotated or rewritten. Start over rather than seek past the end.
-        tracing::debug!("watch: {} shrank, rereading from the start", path.display());
-        *state = FileState::default();
-    }
-    if state.offset > 0 && !state.header_scanned {
-        if let Some((session_id, cwd, sidechain)) = scan_header(path) {
-            state.session_id = session_id;
-            state.cwd = cwd;
-            state.sidechain = sidechain;
-        }
-        state.header_scanned = true;
-    }
-    if len == state.offset {
-        return Ok(Vec::new());
-    }
-
-    let mut reader = BufReader::new(file);
+fn read_pending(path: &Path, state: &mut FileState, live: bool) -> Result<Vec<Pending>> {
+    let mut file = File::open(path)?;
+    let meta = file.metadata()?;
+    prepare_cursor(path, &mut file, &meta, state)?;
+    let mut reader = BufReader::new(&mut file);
     reader.seek(SeekFrom::Start(state.offset))?;
 
     let mut pending = Vec::new();
@@ -542,7 +849,7 @@ fn read_pending(path: &Path, state: &mut FileState) -> Result<Vec<Pending>> {
                     None
                 }
                 Ok(raw) => match serde_json::from_str::<Value>(raw.trim()) {
-                    Ok(value) => parse_value(&value, state),
+                    Ok(value) => parse_pending(path, start_offset, &value, state)?,
                     Err(_) => {
                         tracing::warn!(
                             "watch: skipped malformed JSON transcript line in {} at byte {}",
@@ -554,17 +861,34 @@ fn read_pending(path: &Path, state: &mut FileState) -> Result<Vec<Pending>> {
                 },
             }
         };
-        if let Some(event) = &mut event {
-            event.event_id = format!("file-{identity}:{start_offset}");
+        let turn_key = event
+            .as_mut()
+            .and_then(|turn| turn.assign_identity(&identity, start_offset, state));
+        if turn_key.is_none() {
+            event = None;
         }
-        pending.push(Pending {
+        let item = Pending {
             end_offset: state.offset + consumed,
             event,
-        });
+            turn_key,
+        };
+        // Commit the replay before the prompt, so a restart probes the same
+        // SDK segment and the original five-second deadline still applies.
+        if live && state.waiting() {
+            state.deferred = Some(Box::new(item));
+            break;
+        }
+        state.deferred = None;
+        if matches!(state.claude_source, Some(ClaudeSource::Waiting(_))) {
+            state.claude_source = Some(ClaudeSource::Other);
+        }
+        pending.push(item);
         if consumed >= MAX_BYTES_PER_CYCLE {
             break;
         }
     }
+    let end = pending.last().map_or(state.offset, |item| item.end_offset);
+    state.checkpoint = Some(Checkpoint::new(&meta, boundary(&mut file, end)?));
     Ok(pending)
 }
 
@@ -827,19 +1151,81 @@ async fn drain_file(
     base_url: &str,
     path: &Path,
     state: &mut FileState,
+    live: bool,
 ) -> Result<usize> {
-    let pending = read_pending(path, state)?;
+    let (pending, vanished) = if let Some(held) = state.deferred.as_deref()
+        && !path.try_exists()?
+    {
+        if state.waiting() {
+            return Ok(0);
+        }
+        (vec![held.clone()], true)
+    } else {
+        (read_pending(path, state, live)?, false)
+    };
     let mut stored = 0;
     for item in pending {
         if let Some(event) = &item.event {
             match post_event(client, base_url, event).await {
                 Ok(sent) => stored += sent.new_chunks + sent.skipped_chunks,
-                Err(e) => return Err(e),
+                Err(e) => {
+                    // The batch boundary is ahead of the last acknowledged line.
+                    state.checkpoint = None;
+                    return Err(e);
+                }
             }
         }
-        state.offset = item.end_offset;
+        item.commit(state);
+    }
+    if vanished {
+        state.deferred = None;
+        state.claude_source = None;
+        state.checkpoint = None;
     }
     Ok(stored)
+}
+
+/// Skip historical prefixes, not the first prompt of a new session. On filesystems
+/// without birth times the initial sweep is the baseline. Ignore old archives
+/// moved into a watched tree with their modification time intact.
+fn new_session(path: &Path, started: std::time::SystemTime, initial: bool) -> bool {
+    let Ok(meta) = path.metadata() else {
+        return false;
+    };
+    if meta.modified().is_ok_and(|time| time < started) {
+        return false;
+    }
+    meta.created().map_or(!initial, |time| time >= started)
+}
+
+fn initial_cursor(
+    path: &Path,
+    files: &BTreeMap<String, FileState>,
+    started: std::time::SystemTime,
+    initial: bool,
+) -> Result<FileState> {
+    let mut entry = FileState::for_path(path);
+    if !new_session(path, started, initial) {
+        // A partially written final line must be read when it is completed.
+        entry.offset = final_complete_line_offset(path)?;
+        return Ok(entry);
+    }
+    // Ordinary copies get fresh filesystem timestamps. Only skip turns we
+    // actually know, not a user's first message based on its wall clock.
+    let mut reader = BufReader::new(File::open(path)?);
+    let mut buf = Vec::new();
+    let first = read_bounded_line(&mut reader, &mut buf, MAX_JSONL_LINE_BYTES)?;
+    if first.complete
+        && !first.oversized
+        && let Ok(header) = serde_json::from_slice(&buf)
+        && transcript_header(&header, &mut entry)
+        && let Some(id) = entry.session_id.as_deref().filter(|id| !id.is_empty())
+        && let Some(original) = files.values().find(|f| f.session_id.as_deref() == Some(id))
+    {
+        entry.seen.clone_from(&original.seen);
+        entry.rewrite_until = reader.get_ref().metadata()?.len();
+    }
+    Ok(entry)
 }
 
 /// One pass over every transcript. Returns the number of turns stored.
@@ -849,34 +1235,35 @@ async fn sweep(
     roots: &[PathBuf],
     state: &mut WatchState,
     backfill: bool,
+    started: std::time::SystemTime,
+    initial: bool,
 ) -> (usize, Vec<String>) {
     let mut stored = 0;
     let mut changed = Vec::new();
-    for path in discover(roots) {
+    let mut paths = discover(roots);
+    for (key, entry) in &state.files {
+        if entry.deferred.is_some() && !entry.waiting() && !Path::new(key).exists() {
+            paths.push(PathBuf::from(key));
+        }
+    }
+    for path in paths {
         let key = path.to_string_lossy().to_string();
         let known = state.files.contains_key(&key);
-        let entry = state.files.entry(key).or_default();
         if !known && !backfill {
-            // Follow only complete history. A writer may currently be midway
-            // through its final JSON object, which must be reread once finished.
-            entry.offset = final_complete_line_offset(&path).unwrap_or(0);
-            if let Some((session_id, cwd, sidechain)) = scan_header(&path) {
-                entry.session_id = session_id;
-                entry.cwd = cwd;
-                entry.sidechain = sidechain;
-            }
-            entry.header_scanned = true;
-            changed.push(path.to_string_lossy().into_owned());
-            continue;
+            let Ok(entry) = initial_cursor(&path, &state.files, started, initial) else {
+                // Retry discovery rather than replay an unreadable historical file.
+                continue;
+            };
+            state.files.insert(key.clone(), entry);
         }
-        if known
-            && entry.header_scanned
-            && std::fs::metadata(&path).is_ok_and(|m| m.len() == entry.offset)
+        let entry = state.files.entry(key).or_default();
+        if let Some(mark) = &entry.checkpoint
+            && std::fs::metadata(&path).is_ok_and(|m| m.len() == entry.offset && mark.unchanged(&m))
         {
             continue;
         }
         let before = entry.clone();
-        match drain_file(client, base_url, &path, entry).await {
+        match drain_file(client, base_url, &path, entry, !backfill).await {
             Ok(count) => stored += count,
             Err(e) => {
                 // Almost always the service being down. Keep the offset where
@@ -955,7 +1342,7 @@ pub async fn import_history(url: Option<&str>, paths: &[String], dry_run: bool) 
                 ));
             }
             let before = state.offset;
-            for item in read_pending(&path, &mut state)? {
+            for item in read_pending(&path, &mut state, false)? {
                 if item.end_offset > end {
                     break;
                 }
@@ -1017,6 +1404,7 @@ pub async fn run(
     }
 
     let _lock = crate::acquire_watch_lock(state_dir)?;
+    let started = std::time::SystemTime::now();
     crate::secure_data_dir(state_dir)?;
     let state_path = state_dir.join(STATE_FILE);
     if !state_path.exists() {
@@ -1078,8 +1466,13 @@ pub async fn run(
     } else {
         touch_state(&state_path)?;
     }
+    let mut initial = true;
     loop {
-        let (stored, changed) = sweep(&client, &base_url, &roots, &mut state, backfill).await;
+        let (stored, changed) = sweep(
+            &client, &base_url, &roots, &mut state, backfill, started, initial,
+        )
+        .await;
+        initial = false;
         if !changed.is_empty() {
             // Stop on failure. Restart from committed positions, never from unsaved memory.
             write_rows(&mut db, changed.iter().map(|k| (k, &state.files[k])), false)?;
@@ -1132,13 +1525,13 @@ mod tests {
     }
 
     fn drain(path: &Path, state: &mut FileState) -> Vec<Event> {
-        let pending = read_pending(path, state).unwrap();
+        let pending = read_pending(path, state, false).unwrap();
         let mut events = Vec::new();
-        for item in pending {
-            if let Some(event) = item.event {
+        for mut item in pending {
+            if let Some(event) = item.event.take() {
                 events.push(event);
             }
-            state.offset = item.end_offset;
+            item.commit(state);
         }
         events
     }
@@ -1215,6 +1608,55 @@ mod tests {
     }
 
     #[test]
+    fn pi_forks_keep_new_turns_but_not_the_copied_branch_or_child_runs() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("fork.jsonl");
+        let header = json!({
+            "type":"session", "id":"branch", "cwd":"/project",
+            "timestamp":"2026-01-02T00:00:00Z", "parentSession":dir.path().join("parent.jsonl")
+        });
+        let turn = |day: u8| {
+            json!({"type":"message", "id":format!("m{day}"),
+            "timestamp":format!("2026-01-0{day}T00:00:00Z"),
+            "message":{"role":"user","content":"run the checks again"}})
+            .to_string()
+        };
+        write_lines(&path, &[header.to_string(), turn(1), turn(2)]);
+        let mut state = FileState::default();
+        let events = drain(&path, &mut state);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].session_id, "branch");
+        assert_eq!(events[0].host_event_id.as_deref(), Some("m2"));
+
+        // A 0.7.0 cursor already past the header must recover on the next append.
+        let mut old = FileState {
+            offset: state.offset,
+            sidechain: true,
+            header_scanned: true,
+            ..Default::default()
+        };
+        append_lines(&path, &[turn(3)]);
+        assert_eq!(drain(&path, &mut old).len(), 1);
+        assert!(!old.sidechain);
+
+        let run = dir
+            .path()
+            .join("parent")
+            .join(uuid::Uuid::new_v4().to_string())
+            .join("run-1");
+        std::fs::create_dir_all(&run)?;
+        let child = run.join("worker.jsonl");
+        for header in [
+            header,
+            json!({"type":"session", "id":"worker", "cwd":"/project"}),
+        ] {
+            write_lines(&child, &[header.to_string(), turn(3)]);
+            assert!(drain(&child, &mut FileState::default()).is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn codex_turns_use_session_meta_and_exclude_non_conversation_events() {
         let mut state = FileState::default();
         let header = json!({
@@ -1246,7 +1688,16 @@ mod tests {
             .is_none()
         );
 
-        state.sidechain = false;
+        for child in ["subAgent", "subagent", "sub_agent"] {
+            let nested = json!({"type":"session_meta","payload":{"id":"child",
+                "source":{(child):{"thread_spawn":{"parent_thread_id":"parent"}}}}});
+            parse_value(&nested, &mut state);
+            assert!(state.sidechain, "missed source.{child}");
+        }
+        let ordinary = json!({"type":"session_meta", "payload":{
+            "id":"main", "source":{"name":"subagent tools"}, "thread_source":"cli"}});
+        parse_value(&ordinary, &mut state);
+        assert!(!state.sidechain);
         for line in [
             json!({"type":"event_msg","payload":{"type":"developer_message","message":BODY}}),
             json!({"type":"event_msg","payload":{"type":"agent_reasoning","text":BODY}}),
@@ -1295,6 +1746,168 @@ mod tests {
         let kept = parse_line(&claude_line("user", &mixed), &mut state).unwrap();
         assert_eq!(kept.text, BODY);
         assert_eq!(strip_reminders("a<system-reminder>b"), "a");
+    }
+
+    fn claude_entry(entrypoint: &str, role: &str, text: &str) -> Value {
+        let mut line: Value = serde_json::from_str(&claude_line(role, text)).unwrap();
+        line["entrypoint"] = json!(entrypoint);
+        line
+    }
+
+    #[test]
+    fn replayed_claude_prefix_is_not_a_fresh_conversation() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut history = Vec::new();
+        for i in 0..10 {
+            history.push(claude_entry("cli", "user", &format!("old request {i}")).to_string());
+            let mut reply = claude_entry("cli", "assistant", &format!("old response {i}"));
+            reply["requestId"] = json!(format!("req_syn_{i}"));
+            reply["message"]["id"] = json!(format!("msg_syn_{i}"));
+            history.push(reply.to_string());
+        }
+        for i in 0..3 {
+            let path = dir.path().join(format!("session{i}.jsonl"));
+            write_lines(&path, &history);
+            let mut state = FileState::default();
+            assert!(drain(&path, &mut state).is_empty());
+            append_lines(
+                &path,
+                &[claude_entry("sdk-ts", "assistant", "a new reply").to_string()],
+            );
+            assert_eq!(drain(&path, &mut state).len(), 1);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn only_pi_bridge_snapshots_mark_claude_mirrors() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("any.jsonl");
+        let pi_prompt = "You are a coding assistant running inside pi, a coding agent harness.";
+        for (entrypoint, prompt, expected) in [
+            ("sdk-ts", pi_prompt, 0),
+            (
+                "sdk-ts",
+                "<active_agent name=\"worker\"/>\nIntercom orchestration channel:",
+                0,
+            ),
+            ("sdk-ts", "<active_agent name=\"other\"/>", 2),
+            ("sdk-ts", "a different app", 2),
+            ("cli", pi_prompt, 2),
+        ] {
+            let snapshot = json!({"type":"attachment", "entrypoint":entrypoint,
+                "attachment":{"type":"prompt_snapshot", "systemPrompt":[prompt]}});
+            write_lines(
+                &path,
+                &[
+                    claude_entry(entrypoint, "user", pi_prompt).to_string(),
+                    snapshot.to_string(),
+                    claude_entry(entrypoint, "assistant", BODY).to_string(),
+                ],
+            );
+            let mut state = FileState::default();
+            assert_eq!(drain(&path, &mut state).len(), expected);
+            let mut saved = serde_json::from_str(&serde_json::to_string(&state)?)?;
+            append_lines(
+                &path,
+                &[claude_entry(entrypoint, "user", "continue").to_string()],
+            );
+            assert_eq!(drain(&path, &mut saved).len(), expected / 2);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn bridge_detection_survives_old_cursors_and_user_only_prefixes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("continued.jsonl");
+        let old_prompt = claude_entry("cli", "user", "copied prompt").to_string();
+        let mut synthetic = claude_entry("cli", "assistant", "copied answer");
+        synthetic["requestId"] = json!("req_syn_1");
+        synthetic["message"]["id"] = json!("msg_syn_1");
+        let snapshot = json!({"type":"attachment", "entrypoint":"sdk-ts", "attachment":{
+            "type":"prompt_snapshot", "systemPrompt":["running inside pi, a coding agent harness"]}}).to_string();
+        write_lines(&path, &[old_prompt.clone(), snapshot.clone()]);
+        assert!(drain(&path, &mut FileState::default()).is_empty());
+
+        write_lines(&path, &[old_prompt, synthetic.to_string(), snapshot]);
+        let mut old = FileState {
+            offset: path.metadata()?.len(),
+            header_scanned: true,
+            ..Default::default()
+        };
+        append_lines(
+            &path,
+            &[claude_entry("sdk-ts", "assistant", "mirrored reply").to_string()],
+        );
+        assert!(drain(&path, &mut old).is_empty());
+        append_lines(
+            &path,
+            &[claude_entry("cli", "user", "direct CLI again").to_string()],
+        );
+        assert_eq!(drain(&path, &mut old).len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn long_replays_resume_at_the_sdk_prompt_and_keep_the_original_deadline() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("bridge.jsonl");
+        let mut synthetic = claude_entry("cli", "assistant", "copied");
+        synthetic["requestId"] = json!("req_syn_1");
+        synthetic["message"]["id"] = json!("msg_syn_1");
+        write_lines(&path, &vec![synthetic.to_string(); 220]);
+        let prefix = path.metadata()?.len();
+        let prompt = claude_entry("sdk-ts", "user", "mirrored prompt").to_string();
+        append_lines(&path, &[prompt]);
+        let client = reqwest::Client::new();
+        let roots = [dir.path().to_path_buf()];
+        let key = path.to_string_lossy().into_owned();
+        let mut watch = WatchState::default();
+        let url = "http://127.0.0.1:1";
+        let start = std::time::UNIX_EPOCH;
+        sweep(&client, url, &roots, &mut watch, false, start, false).await;
+        let waiting = watch.files[&key].clone();
+        assert_eq!(waiting.offset, prefix);
+        assert!(matches!(
+            waiting.claude_source,
+            Some(ClaudeSource::Waiting(_))
+        ));
+        let mut restarted = serde_json::from_slice(&serde_json::to_vec(&watch)?)?;
+        for initial in [true, false] {
+            sweep(&client, url, &roots, &mut restarted, false, start, initial).await;
+            assert_eq!(restarted.files[&key], waiting);
+        }
+        let snapshot = json!({"type":"attachment", "entrypoint":"sdk-ts", "attachment":{
+            "type":"prompt_snapshot", "systemPrompt":["inside pi, a coding agent harness"]}});
+        append_lines(&path, &[snapshot.to_string()]);
+        assert!(drain(&path, restarted.files.get_mut(&key).unwrap()).is_empty());
+        assert_eq!(restarted.files[&key].offset, path.metadata()?.len());
+        Ok(())
+    }
+
+    #[test]
+    fn old_cursors_recover_the_last_snapshot_past_a_long_cli_prefix() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("old.jsonl");
+        let prompt = claude_entry("cli", "user", "old CLI turn").to_string();
+        write_lines(&path, &vec![prompt; 220]);
+        let mut snapshot = json!({"type":"attachment", "entrypoint":"sdk-ts", "attachment":{
+            "type":"prompt_snapshot", "systemPrompt":["inside pi, a coding agent harness"]}});
+        append_lines(&path, &[snapshot.to_string()]);
+        let mut old = FileState {
+            offset: path.metadata()?.len(),
+            header_scanned: true,
+            ..Default::default()
+        };
+        let prompt = claude_entry("sdk-ts", "user", "request").to_string();
+        let reply = claude_entry("sdk-ts", "assistant", "response").to_string();
+        append_lines(&path, &[prompt.clone(), reply.clone()]);
+        assert!(drain(&path, &mut old).is_empty());
+        snapshot["attachment"]["systemPrompt"] = json!(["a different app"]);
+        append_lines(&path, &[prompt, snapshot.to_string(), reply]);
+        assert_eq!(drain(&path, &mut old).len(), 2);
+        Ok(())
     }
 
     #[test]
@@ -1427,6 +2040,8 @@ mod tests {
                 &[dir.path().to_path_buf()],
                 &mut state,
                 false,
+                std::time::SystemTime::now(),
+                true,
             )
             .await,
             (0, vec![path.to_string_lossy().into_owned()])
@@ -1442,6 +2057,128 @@ mod tests {
         let events = drain(&path, entry);
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].text, "new completed turn");
+    }
+
+    #[tokio::test]
+    async fn first_prompt_between_polls_survives_an_unavailable_server() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("session.jsonl");
+        let roots = [dir.path().to_path_buf()];
+        let mut state = WatchState::default();
+        let client = reqwest::Client::new();
+        let started = std::time::UNIX_EPOCH;
+        let url = "http://127.0.0.1:1";
+        sweep(&client, url, &roots, &mut state, false, started, true).await;
+        write_lines(&file, &[claude_line("user", "keep the backup")]);
+        sweep(&client, url, &roots, &mut state, false, started, false).await;
+        let entry = state
+            .files
+            .get_mut(file.to_string_lossy().as_ref())
+            .expect("new file");
+        assert_eq!(entry.offset, 0);
+        append_lines(&file, &[claude_line("assistant", "understood")]);
+        let turns = drain(&file, entry);
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[0].text, "keep the backup");
+        assert!(drain(&file, entry).is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sweep_keeps_pi_once_and_continues_after_a_discovered_file_disappears() -> Result<()> {
+        use axum::{Json, Router, routing::post};
+        use std::sync::{Arc, Mutex};
+
+        let dir = tempfile::tempdir()?;
+        let file = |name: &str| dir.path().join(format!("{name}.jsonl"));
+        let gone = file("b");
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let calls = received.clone();
+        let app = Router::new().route(
+            "/add",
+            post(move |Json(body): Json<Value>| {
+                let mut calls = calls.lock().unwrap();
+                if calls.is_empty() {
+                    std::fs::remove_file(&gone).unwrap(); // discovered, not yet opened
+                }
+                calls.push(body["metadata"]["adapter"].clone());
+                async { Json(json!({"status":"succeeded"})) }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::new();
+        let mut state = WatchState::default();
+        let roots = [dir.path().to_owned()];
+        let start = std::time::UNIX_EPOCH;
+        sweep(&client, &url, &roots, &mut state, false, start, true).await;
+        write_lines(&file("a"), &[claude_line("user", "real CLI")]);
+        write_lines(&file("b"), &[claude_line("user", "vanished")]);
+        state.files.insert(
+            file("b").to_string_lossy().into_owned(),
+            FileState::default(),
+        );
+        write_lines(
+            &file("c"),
+            &[claude_entry("sdk-ts", "user", BODY).to_string()],
+        );
+        write_lines(
+            &file("e"),
+            &[claude_entry("sdk-ts", "user", "independent app").to_string()],
+        );
+        write_lines(
+            &file("f"),
+            &[claude_entry("cli", "user", "replayed prompt").to_string()],
+        );
+        write_lines(
+            &file("g"),
+            &[claude_entry("sdk-ts", "user", "short-lived app").to_string()],
+        );
+        write_lines(
+            &file("d"),
+            &[
+                json!({"type":"session", "id":"pi", "cwd":"/home/dev/acme"}).to_string(),
+                json!({"type":"message", "message":{"role":"user", "content":BODY}}).to_string(),
+            ],
+        );
+        let (stored, _) = sweep(&client, &url, &roots, &mut state, false, start, false).await;
+        assert_eq!(stored, 2);
+        assert_eq!(*received.lock().unwrap(), ["claude-code", "pi"]);
+        assert_eq!(state.files[file("b").to_str().unwrap()].offset, 0);
+        assert_eq!(state.files[file("c").to_str().unwrap()].offset, 0);
+        for name in ["c", "f"] {
+            append_lines(&file(name), &[json!({"type":"attachment", "entrypoint":"sdk-ts", "attachment":{
+                "type":"prompt_snapshot", "systemPrompt":["running inside pi, a coding agent harness"]}}).to_string()]);
+        }
+        let gone_len = file("g").metadata()?.len();
+        std::fs::remove_file(file("g"))?;
+        assert!(!serde_json::to_string(&state)?.contains("short-lived app"));
+        for name in ["e", "g"] {
+            let other = state.files.get_mut(file(name).to_str().unwrap()).unwrap();
+            assert!(matches!(
+                other.claude_source,
+                Some(ClaudeSource::Waiting(_))
+            ));
+            other.claude_source = Some(ClaudeSource::Waiting(
+                Utc::now() - chrono::Duration::seconds(6),
+            ));
+        }
+        let (stored, _) = sweep(&client, &url, &roots, &mut state, false, start, false).await;
+        assert_eq!(stored, 2);
+        assert_eq!(state.files[file("g").to_str().unwrap()].offset, gone_len);
+        let (stored, _) = sweep(&client, &url, &roots, &mut state, false, start, false).await;
+        assert_eq!(stored, 0);
+        assert_eq!(
+            state.files[file("c").to_str().unwrap()].offset,
+            file("c").metadata()?.len()
+        );
+        assert_eq!(
+            state.files[file("e").to_str().unwrap()].offset,
+            file("e").metadata()?.len()
+        );
+        server.abort();
+        Ok(())
     }
 
     #[test]
@@ -1466,7 +2203,7 @@ mod tests {
     }
 
     #[test]
-    fn a_shrunken_file_is_reread_from_the_start() {
+    fn a_shrunken_file_does_not_resend_retained_turns() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("rotated.jsonl");
         write_lines(
@@ -1476,12 +2213,185 @@ mod tests {
         let mut state = FileState::default();
         assert_eq!(drain(&path, &mut state).len(), 2);
 
-        // Rotation leaves a shorter file, so the stored offset now points past
-        // the end and would silently read nothing forever.
         write_lines(&path, &[claude_line("user", BODY)]);
+        assert!(drain(&path, &mut state).is_empty());
+        assert_eq!(state.offset, std::fs::metadata(&path).unwrap().len());
+    }
+
+    fn pi_record(id: &str, text: &str) -> String {
+        json!({"type":"message","id":id,"message":{"role":"user","content":text}}).to_string()
+    }
+
+    #[tokio::test]
+    async fn a_rewrite_checks_the_header_even_when_the_file_did_not_shrink() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("reused.jsonl");
+        let roots = [dir.path().to_owned()];
+        let key = path.to_string_lossy().into_owned();
+        let header =
+            |id: &str| json!({"type":"session","id":id,"cwd":format!("/{id}")}).to_string();
+        let client = reqwest::Client::new();
+        for extra in [false, true] {
+            write_lines(&path, &[header("old"), pi_record("a", "old request")]);
+            let mut watch = WatchState::default();
+            let started = std::time::SystemTime::now();
+            sweep(
+                &client,
+                "http://127.0.0.1:1",
+                &roots,
+                &mut watch,
+                false,
+                started,
+                true,
+            )
+            .await;
+            let mut records = vec![header("new"), pi_record("a", "new request")];
+            if extra {
+                records.push(pi_record("b", "one more"));
+            }
+            write_lines(&path, &records);
+            // The unavailable server leaves the first unsent event at the cursor.
+            sweep(
+                &client,
+                "http://127.0.0.1:1",
+                &roots,
+                &mut watch,
+                false,
+                started,
+                false,
+            )
+            .await;
+            let events = drain(&path, watch.files.get_mut(&key).unwrap());
+            assert_eq!(events.len(), records.len() - 1);
+            assert_eq!(events[0].text, "new request");
+            assert!(
+                events
+                    .iter()
+                    .all(|e| e.session_id == "new" && e.project() == "new")
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn prune_and_truncate_keep_the_baseline_and_only_send_new_ids() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("prune.jsonl");
+        let header = json!({"type":"session", "id":"original"}).to_string();
+        let image = |part: Value| {
+            json!({"type":"message","id":"image","message":{"role":"user",
+            "content":[{"type":"text","text":"inspect this"},part]}})
+            .to_string()
+        };
+        let mut lines = vec![
+            header,
+            image(json!({"type":"image","data":"a".repeat(1024)})),
+        ];
+        lines.extend((0..30).map(|i| pi_record(&format!("id-{i}"), "repeat")));
+        write_lines(&path, &lines);
+        let mut watch = WatchState::default();
+        let client = reqwest::Client::new();
+        let roots = [dir.path().to_owned()];
+        sweep(
+            &client,
+            "http://127.0.0.1:1",
+            &roots,
+            &mut watch,
+            false,
+            std::time::SystemTime::now(),
+            true,
+        )
+        .await;
+        let key = path.to_string_lossy();
+        let serialized = serde_json::to_string(&watch.files[key.as_ref()])?;
+        assert!(!serialized.contains("inspect this"));
+        let mut state: FileState = serde_json::from_str(&serialized)?;
+        lines[1] = image(json!({"type":"text","text":"[image removed after compaction]"}));
+        lines.push(pi_record("next", "repeat"));
+        let replacement = dir.path().join("prune.tmp");
+        write_lines(&replacement, &lines);
+        std::fs::rename(replacement, &path)?;
         let events = drain(&path, &mut state);
         assert_eq!(events.len(), 1);
-        assert_eq!(state.offset, std::fs::metadata(&path).unwrap().len());
+        assert_eq!(events[0].host_event_id.as_deref(), Some("next"));
+        write_lines(&path, &[]);
+        assert!(drain(&path, &mut state).is_empty());
+        write_lines(&path, &lines[..25]);
+        assert!(drain(&path, &mut state).is_empty());
+        append_lines(&path, &[pi_record("after-cut", "repeat")]);
+        assert_eq!(drain(&path, &mut state).len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn live_copy_of_a_known_session_keeps_only_unseen_turns() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("original.jsonl");
+        let copy = dir.path().join("copy.jsonl");
+        let header = json!({"type":"session", "id":"existing"}).to_string();
+        write_lines(&path, &[header, pi_record("1", "before copy")]);
+        let roots = [dir.path().to_owned()];
+        let client = reqwest::Client::new();
+        let mut state = WatchState::default();
+        let url = "http://127.0.0.1:1";
+        sweep(
+            &client,
+            url,
+            &roots,
+            &mut state,
+            false,
+            std::time::SystemTime::now(),
+            true,
+        )
+        .await;
+        std::fs::copy(&path, &copy)?;
+        append_lines(&copy, &[pi_record("2", "after copy")]);
+        sweep(
+            &client,
+            url,
+            &roots,
+            &mut state,
+            false,
+            std::time::UNIX_EPOCH,
+            false,
+        )
+        .await;
+        let events = drain(&copy, state.files.get_mut(copy.to_str().unwrap()).unwrap());
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].text, "after copy");
+        Ok(())
+    }
+
+    #[test]
+    fn a_legacy_cursor_beyond_eof_baselines_the_surviving_prefix() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("legacy.jsonl");
+        let header = json!({"type":"session","id":"same"}).to_string();
+        write_lines(&path, &[header.clone(), pi_record("old", "before upgrade")]);
+        let mut state: FileState = serde_json::from_value(json!({
+            "offset": path.metadata()?.len() + 500,
+            "session_id": "same", "header_scanned": true
+        }))?;
+        assert!(drain(&path, &mut state).is_empty());
+        append_lines(&path, &[pi_record("new", "after upgrade")]);
+        assert_eq!(drain(&path, &mut state).len(), 1);
+        write_lines(&path, &[header, pi_record("old", "before upgrade")]);
+        assert!(drain(&path, &mut state).is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn same_session_replacement_cannot_reuse_a_server_event_id() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("same.jsonl");
+        let mut state = FileState::default();
+        write_lines(&path, &[pi_record("a", "abc")]);
+        let before = drain(&path, &mut state);
+        write_lines(&path, &[pi_record("b", "def")]);
+        let after = drain(&path, &mut state);
+        assert_eq!(after.len(), 1);
+        assert_ne!(before[0].event_id, after[0].event_id);
+        Ok(())
     }
 
     #[test]
@@ -1590,6 +2500,7 @@ mod tests {
                 cwd: Some("/tmp/x".into()),
                 sidechain: false,
                 header_scanned: false,
+                ..Default::default()
             },
         );
         save_state(&state_path, &old_state).unwrap();
@@ -1746,7 +2657,7 @@ mod tests {
         let base_url = format!("http://{address}");
 
         assert!(
-            drain_file(&client, &base_url, &path, &mut state)
+            drain_file(&client, &base_url, &path, &mut state, true)
                 .await
                 .is_err()
         );
@@ -1755,7 +2666,7 @@ mod tests {
             "failed JSON status must not consume the line"
         );
         assert_eq!(
-            drain_file(&client, &base_url, &path, &mut state)
+            drain_file(&client, &base_url, &path, &mut state, true)
                 .await
                 .unwrap(),
             1

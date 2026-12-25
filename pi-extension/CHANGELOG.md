@@ -4,6 +4,12 @@
 
 All notable changes to `pi-memnest` are recorded here.
 
+## [0.8.0] - 2026-12-25
+
+- Added `/relay [first request]`. The model saves the task card, and a new session opens in the same window with only that card. It is a shortcut for saving the card, `/new`, and opening the card again.
+- Reminders about an open card no longer pile up after compactions, and they are gone once the card is closed or done.
+- When the core does not answer in time, the model is told the card list could not be checked, not that there are no cards.
+
 ## [0.7.0] - 2026-12-11
 
 - Removed Autocontext, the optional (off by default) automatic memory recall. The `MEMNEST_AUTOCONTEXT_*` settings no longer do anything, and `/memnest` no longer shows an Autocontext line. Explicit `memory_search` and task cards are unchanged.

@@ -1,3 +1,6 @@
+mod auto_backup;
+mod dedupe;
+
 use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
 use fs2::FileExt;
@@ -5,7 +8,7 @@ use memnest::hook::HookFormat;
 use memnest::models::{ChunkType, Importance, MemoryChunk, Metadata};
 use memnest::{MemorySystem, config::Config};
 use serde::Deserialize;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::net::ToSocketAddrs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -56,6 +59,8 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum CliCommand {
+    /// Search past conversations without a server or model. Try: memnest search --demo
+    Search(memnest::watch::search::Args),
     /// Save selected working-file fingerprints or compare them on demand. Never checks solution correctness.
     Evidence {
         /// Local Memnest URL; defaults to MEMNEST_URL, then http://127.0.0.1:3111.
@@ -90,6 +95,13 @@ enum CliCommand {
         /// hook is task cards only. Kept so existing hook commands keep working.
         #[arg(long, hide = true)]
         no_recall: bool,
+    },
+    /// Find conversation turns stored more than once: re-reads of one transcript
+    /// entry, and Claude Code's copies of pi turns. Only previews by default.
+    Dedupe {
+        /// Move the copies to the trash and rebuild the indexes. Stop the service first.
+        #[arg(long)]
+        apply: bool,
     },
     /// Print portable watcher positions as v2 JSON; no running server or memory DB is needed.
     WatchExport,
@@ -137,9 +149,15 @@ async fn main() -> anyhow::Result<()> {
     unsafe {
         libc::umask(0o077);
     }
+    // The shipped services set RUST_LOG=info. Respect all custom directives,
+    // including an explicit `info,tantivy=info` when debugging indexing.
+    let filter = match std::env::var("RUST_LOG").as_deref() {
+        Ok("info") => tracing_subscriber::EnvFilter::new("info,tantivy=warn"),
+        _ => tracing_subscriber::EnvFilter::from_default_env(),
+    };
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_env_filter(filter)
         .init();
 
     let cli = Cli::parse();
@@ -161,6 +179,7 @@ async fn main() -> anyhow::Result<()> {
 
     if let Some(command) = &cli.command {
         match command {
+            CliCommand::Search(args) => memnest::watch::search::run(args).await?,
             CliCommand::Evidence { url, cwd, command } => {
                 let report =
                     memnest::code_evidence::run(command, url.as_deref(), cwd.as_deref()).await?;
@@ -184,6 +203,7 @@ async fn main() -> anyhow::Result<()> {
                     &memnest::watch::export_cursors(&config.data_dir)?,
                 )?;
             }
+            CliCommand::Dedupe { apply } => dedupe::run(config, *apply).await?,
             CliCommand::Watch {
                 url,
                 paths,
@@ -245,13 +265,14 @@ async fn main() -> anyhow::Result<()> {
                     memnest::watch::status_message(&config.data_dir, chrono::Utc::now())
                 );
                 println!("data dir: {}", config.data_dir.display());
+                println!("{}", auto_backup::status(&config.data_dir));
             }
         }
         return Ok(());
     }
 
     if let Some(path) = cli.backup_dir.as_deref() {
-        backup_data_dir(&config.data_dir, Path::new(path))?;
+        backup_data_dir(&config.data_dir, Path::new(path), false)?;
         println!(
             "backup complete: {} -> {}",
             config.data_dir.display(),
@@ -314,6 +335,7 @@ async fn main() -> anyhow::Result<()> {
 
     if cli.mcp {
         info!("MCP stdio server enabled");
+        auto_backup::spawn(system.clone());
         memnest::server::mcp::run_stdio(system.clone()).await?;
         return Ok(());
     }
@@ -332,6 +354,7 @@ async fn main() -> anyhow::Result<()> {
     info!("API server starting on http://{}", addr);
 
     let listener = tokio::net::TcpListener::bind(&addr).await?;
+    auto_backup::spawn(system.clone());
     let server = axum::serve(listener, app);
 
     info!("memnest ready");
@@ -421,7 +444,7 @@ fn enforce_bind_safety(host: &str) -> anyhow::Result<()> {
     )
 }
 
-fn backup_data_dir(source: &Path, target: &Path) -> anyhow::Result<()> {
+fn backup_data_dir(source: &Path, target: &Path, automatic: bool) -> anyhow::Result<()> {
     validate_source_target(source, target)?;
     if target.exists() {
         bail!("backup target already exists: {}", target.display());
@@ -429,16 +452,44 @@ fn backup_data_dir(source: &Path, target: &Path) -> anyhow::Result<()> {
     let parent = target.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(parent)?;
     let staging = sibling_temp_path(target, "backup-staging");
+    create_private_dir(&staging)?;
     let result = (|| -> anyhow::Result<()> {
+        if automatic {
+            private_file(&staging.join(AUTO_MARKER))?;
+        }
         create_consistent_snapshot(source, &staging)?;
         validate_backup_dir(&staging)?;
+        if automatic {
+            pack_database(&staging)?;
+        }
+        #[cfg(unix)]
+        std::fs::File::open(&staging)?.sync_all()?;
         std::fs::rename(&staging, target)?;
+        #[cfg(unix)]
+        std::fs::File::open(parent)?.sync_all()?;
         Ok(())
     })();
     if staging.exists() {
         let _ = std::fs::remove_dir_all(&staging);
     }
     result.with_context(|| format!("failed to backup {}", source.display()))
+}
+
+/// Daily backups keep the database compressed. The plain copy goes only after the
+/// compressed one has been read back and matches it byte for byte.
+fn pack_database(backup: &Path) -> anyhow::Result<()> {
+    let plain = backup.join("memory.db");
+    let packed = backup.join(PACKED_DB);
+    let mut encoder = zstd::Encoder::new(private_file(&packed)?, 3)?;
+    encoder.include_checksum(true)?;
+    std::io::copy(&mut std::fs::File::open(&plain)?, &mut encoder)?;
+    encoder.finish()?.sync_all()?;
+    let unpacked = zstd::Decoder::new(std::fs::File::open(&packed)?)?;
+    if !same_bytes(std::fs::File::open(&plain)?, unpacked)? {
+        bail!("compressed backup does not match the database");
+    }
+    std::fs::remove_file(plain)?;
+    Ok(())
 }
 
 /// The key stays in the backup so a restore can still open the vault. Anyone who
@@ -481,6 +532,7 @@ fn restore_data_dir(source: &Path, target: &Path, force: bool) -> anyhow::Result
         .context("stop the watcher before restoring its cursor database")?;
     let _legacy_target_lock = acquire_legacy_writer_lock(target)?;
     let staging = sibling_temp_path(target, "restore-staging");
+    create_private_dir(&staging)?;
     if let Err(error) =
         create_consistent_snapshot(source, &staging).and_then(|_| validate_backup_dir(&staging))
     {
@@ -523,17 +575,30 @@ fn acquire_legacy_writer_lock(target: &Path) -> anyhow::Result<Option<std::fs::F
 
 /// Backups hold the plaintext store, so they stay owner-only like the data dir.
 fn create_private_dir(path: &Path) -> anyhow::Result<()> {
-    std::fs::create_dir_all(path)?;
+    let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(())
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    Ok(builder.create(path)?)
+}
+
+fn private_file(path: &Path) -> anyhow::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    Ok(options.open(path)?)
+}
+
+const AUTO_MARKER: &str = ".memnest-daily-backup";
+const PACKED_DB: &str = "memory.db.zst";
+
+fn rebuildable(name: &str) -> bool {
+    matches!(name, "vectors" | "text_index" | "models")
+        || name.starts_with(".vectors.")
+        || name.starts_with(".text_index.")
 }
 
 fn create_consistent_snapshot(source: &Path, target: &Path) -> anyhow::Result<()> {
-    create_private_dir(target)?;
     if source.join("watch-cursors.db").exists() && !source.join("watch-state.json").is_file() {
         bail!("cannot back up a cursor database without its watch header");
     }
@@ -547,10 +612,9 @@ fn create_consistent_snapshot(source: &Path, target: &Path) -> anyhow::Result<()
             if entry.file_type()?.is_symlink() {
                 bail!("refusing to back up symlinked watch state");
             }
-            std::fs::write(
-                target.join("watch-state.json"),
-                memnest::watch::export_cursors(source)?,
-            )?;
+            let mut state = private_file(&target.join("watch-state.json"))?;
+            state.write_all(&memnest::watch::export_cursors(source)?)?;
+            state.sync_all()?;
             continue;
         }
         if matches!(
@@ -563,30 +627,39 @@ fn create_consistent_snapshot(source: &Path, target: &Path) -> anyhow::Result<()
                 | "memory.db"
                 | "memory.db-wal"
                 | "memory.db-shm"
-                | "vectors"
-                | "text_index"
-                | "models"
+                | "memory.db-journal"
+                | PACKED_DB
+                | AUTO_MARKER
                 | ".writer.lock"
-        ) || name_text.starts_with(".vectors.")
-            || name_text.starts_with(".text_index.")
+        ) || rebuildable(&name_text)
         {
             continue;
         }
         copy_entry(&entry.path(), &target.join(name))?;
     }
 
+    let destination = target.join("memory.db");
+    let packed = source.join(PACKED_DB);
+    if packed.is_file() {
+        let mut copy = private_file(&destination)?;
+        std::io::copy(
+            &mut zstd::Decoder::new(std::fs::File::open(&packed)?)?,
+            &mut copy,
+        )
+        .with_context(|| format!("failed to unpack {}", packed.display()))?;
+        copy.sync_all()?;
+        return Ok(());
+    }
     let database = source.join("memory.db");
     if !database.is_file() {
         bail!("backup source has no memory.db: {}", source.display());
     }
-    let destination = target.join("memory.db");
     // VACUUM INTO accepts an existing empty file, which keeps it 0600 instead of 0644.
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(&destination)?;
-    let connection = rusqlite::Connection::open(&database)?;
+    private_file(&destination)?;
+    let connection = rusqlite::Connection::open_with_flags(
+        &database,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+    )?;
     connection.execute(
         "VACUUM INTO ?1",
         rusqlite::params![destination.to_string_lossy().as_ref()],
@@ -609,9 +682,29 @@ fn copy_entry(source: &Path, target: &Path) -> anyhow::Result<()> {
             copy_entry(&entry.path(), &target.join(entry.file_name()))?;
         }
     } else if metadata.is_file() {
-        std::fs::copy(source, target)?;
+        // fs::copy would restore the source file's possibly permissive mode.
+        let mut copy = private_file(target)?;
+        std::io::copy(&mut std::fs::File::open(source)?, &mut copy)?;
+        copy.sync_all()?;
     }
     Ok(())
+}
+
+fn same_bytes(left: impl std::io::Read, right: impl std::io::Read) -> std::io::Result<bool> {
+    let mut left = BufReader::with_capacity(1 << 20, left);
+    let mut right = BufReader::with_capacity(1 << 20, right);
+    loop {
+        let (a, b) = (left.fill_buf()?, right.fill_buf()?);
+        let count = a.len().min(b.len());
+        if a[..count] != b[..count] {
+            return Ok(false);
+        }
+        if count == 0 {
+            return Ok(a.len() == b.len());
+        }
+        left.consume(count);
+        right.consume(count);
+    }
 }
 
 fn validate_backup_dir(path: &Path) -> anyhow::Result<()> {
@@ -780,7 +873,7 @@ fn parse_import_timestamp(value: Option<&str>) -> chrono::DateTime<chrono::Utc> 
 mod tests {
     use super::*;
 
-    fn write_test_database(path: &Path, value: &str) {
+    pub(super) fn write_test_database(path: &Path, value: &str) {
         std::fs::create_dir_all(path).unwrap();
         let connection = rusqlite::Connection::open(path.join("memory.db")).unwrap();
         connection
@@ -794,7 +887,7 @@ mod tests {
             .unwrap();
     }
 
-    fn read_test_marker(path: &Path) -> String {
+    pub(super) fn read_test_marker(path: &Path) -> String {
         rusqlite::Connection::open(path.join("memory.db"))
             .unwrap()
             .query_row("SELECT value FROM marker", [], |row| row.get(0))
@@ -809,9 +902,9 @@ mod tests {
         std::fs::create_dir_all(source.join("vectors")).unwrap();
         std::fs::write(source.join("vectors/index.hnsw"), "derived").unwrap();
 
-        assert!(backup_data_dir(&source, &source.join("nested-backup")).is_err());
+        assert!(backup_data_dir(&source, &source.join("nested-backup"), false).is_err());
         let backup = temp.path().join("backup");
-        backup_data_dir(&source, &backup).unwrap();
+        backup_data_dir(&source, &backup, false).unwrap();
         assert_eq!(read_test_marker(&backup), "source");
         assert!(!backup.join("vectors").exists());
         assert!(backup_key_warning(&backup).is_none());
@@ -825,7 +918,7 @@ mod tests {
         drop(watcher);
         std::fs::write(source.join("master.key"), "key").unwrap();
         let keyed = temp.path().join("keyed-backup");
-        backup_data_dir(&source, &keyed).unwrap();
+        backup_data_dir(&source, &keyed, false).unwrap();
         assert!(
             backup_key_warning(&keyed)
                 .unwrap()
@@ -837,6 +930,7 @@ mod tests {
             let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode(&backup), 0o700);
             assert_eq!(mode(&backup.join("memory.db")), 0o600);
+            assert_eq!(mode(&keyed.join("master.key")), 0o600);
         }
     }
 

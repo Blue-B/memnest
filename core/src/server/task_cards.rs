@@ -127,22 +127,70 @@ pub(super) fn clip(value: &str, max: usize) -> String {
     value.chars().take(max).collect()
 }
 
-/// Cards ranked by relevance to `request`, or newest first without one.
-async fn find(system: &System, request: &str, project: &str) -> Vec<Card> {
+fn cards(rows: impl Iterator<Item = (String, String, String)>, exact: Option<&str>) -> Vec<Card> {
+    let mut seen = HashSet::new();
+    rows.filter_map(|(id, document, updated)| {
+        let rest = document.strip_prefix(MARK)?;
+        let title = title_of(rest.lines().next().unwrap_or_default());
+        if title.is_empty()
+            || exact.is_some_and(|wanted| wanted != title)
+            || !seen.insert(title.clone())
+        {
+            return None;
+        }
+        Some(Card {
+            id,
+            title,
+            updated: clip(&updated, 16),
+        })
+    })
+    .take(if exact.is_some() { 1 } else { PAGE })
+    .collect()
+}
+
+/// A save must distinguish an absent title from a failed lookup, even beyond the first page.
+async fn stored_cards(system: &System, project: &str, exact: Option<&str>) -> Result<Vec<Card>> {
+    if !crate::access::can_read(project) {
+        return Ok(Vec::new());
+    }
+    let headers = system
+        .read()
+        .await
+        .db
+        .read()
+        .await
+        .project_headers(project)
+        .map_err(|error| OperationError::internal(error.to_string()))?;
+    let mut found = cards(headers.into_iter(), exact);
+    if exact.is_none() {
+        for card in &mut found {
+            card.title = crate::redaction::redact_text(&card.title);
+        }
+    }
+    crate::access::record(
+        system,
+        "memory_search",
+        "read",
+        &found.iter().map(|c| c.id.clone()).collect::<Vec<_>>(),
+    )
+    .await?;
+    Ok(found)
+}
+
+/// Only a topic search needs the relevance ranking.
+async fn find(system: &System, request: &str, project: &str) -> Result<Vec<Card>> {
     let request = request.trim();
-    let query = if request.is_empty() {
-        ENTRY.to_string()
-    } else {
-        format!("{ENTRY} {}", clip(request, 300))
-    };
-    let Ok(out) = operations::search(
+    if request.is_empty() {
+        return stored_cards(system, project, None).await;
+    }
+    let out = operations::search(
         system.clone(),
         SearchInput {
-            query,
+            query: format!("{ENTRY} {}", clip(request, 300)),
             project: project.to_string(),
             cwd: None,
             n_results: PAGE,
-            recent_first: request.is_empty(),
+            recent_first: false,
             evidence_only: false,
             durable_only: false,
             category: None,
@@ -150,42 +198,17 @@ async fn find(system: &System, request: &str, project: &str) -> Vec<Card> {
             adapter: "task-card".into(),
         },
     )
-    .await
-    else {
-        return Vec::new();
-    };
-    let mut seen = HashSet::new();
-    let mut cards = Vec::new();
-    for item in out.results {
-        let Some(rest) = item.document.strip_prefix(MARK) else {
-            continue;
-        };
-        let title = title_of(rest.lines().next().unwrap_or_default());
-        if title.is_empty() || !seen.insert(title.clone()) {
-            continue;
-        }
-        cards.push(Card {
-            id: item.id,
-            title,
-            updated: clip(&item.timestamp, 16),
-        });
-    }
-    cards
+    .await?;
+    Ok(cards(
+        out.results
+            .into_iter()
+            .map(|item| (item.id, item.document, item.timestamp)),
+        None,
+    ))
 }
 
-/// Exact title: newest page first, then a title search for older cards.
-async fn by_title(system: &System, title: &str, project: &str) -> Option<Card> {
-    if let Some(card) = find(system, "", project)
-        .await
-        .into_iter()
-        .find(|c| c.title == title)
-    {
-        return Some(card);
-    }
-    find(system, title, project)
-        .await
-        .into_iter()
-        .find(|c| c.title == title)
+async fn by_title(system: &System, title: &str, project: &str) -> Result<Option<Card>> {
+    Ok(stored_cards(system, project, Some(title)).await?.pop())
 }
 
 /// Raw card text without the marker line; internal rewrites must not see redaction.
@@ -194,7 +217,7 @@ async fn read(system: &System, id: &str) -> Option<String> {
     let db = sys.db.read().await;
     let chunk = db.get_chunk(id).ok()??;
     crate::access::require_read_chunk(&chunk).ok()?;
-    if chunk.project != PROJECT && chunk.project != DONE_PROJECT {
+    if chunk.metadata.sensitive || (chunk.project != PROJECT && chunk.project != DONE_PROJECT) {
         return None;
     }
     Some(
@@ -317,7 +340,7 @@ async fn append(system: &System, title: &str, entries: &[String]) -> Result<()> 
         return Ok(());
     }
     let _write = writes().lock().await;
-    let Some(card) = by_title(system, title, PROJECT).await else {
+    let Some(card) = by_title(system, title, PROJECT).await? else {
         return Ok(());
     };
     let Some(text) = read(system, &card.id).await else {
@@ -354,19 +377,21 @@ async fn save(
         )));
     }
     let _write = writes().lock().await;
-    let mut previous = by_title(system, title, PROJECT).await;
-    if previous.is_none() {
-        // Saving a finished task reopens it: move it back so the new version can supersede it.
-        if let Some(finished) = by_title(system, title, DONE_PROJECT).await
-            && set_text_or_project(system, &finished.id, None, Some(PROJECT))
-                .await
-                .is_ok()
-        {
-            previous = Some(finished);
-        }
+    let mut previous = by_title(system, title, PROJECT).await?;
+    // Saving a finished task reopens it: move it back so the new version can supersede it.
+    if previous.is_none()
+        && let Some(finished) = by_title(system, title, DONE_PROJECT).await?
+    {
+        set_text_or_project(system, &finished.id, None, Some(PROJECT)).await?;
+        previous = Some(finished);
     }
     let stored = match &previous {
-        Some(card) => split(&read(system, &card.id).await.unwrap_or_default()).1,
+        Some(card) => {
+            let text = read(system, &card.id)
+                .await
+                .ok_or_else(|| OperationError::internal("could not read the task card"))?;
+            split(&text).1
+        }
         None => Vec::new(),
     };
     let mut log = stored.clone();
@@ -395,7 +420,7 @@ async fn save(
 /// A new card holds nothing the user said before it existed. List the rules and
 /// preferences already stored for this work, so the model can carry them into it.
 async fn earlier_rules(system: &System, title: &str, body: &str) -> String {
-    let Ok(out) = operations::search(
+    let Ok(out) = operations::search_with_options(
         system.clone(),
         SearchInput {
             // Section headings are the same in every card; as search terms they only
@@ -421,17 +446,18 @@ async fn earlier_rules(system: &System, title: &str, body: &str) -> String {
             exclude_reserved: true,
             adapter: "task-card".into(),
         },
+        super::api::SearchOptions {
+            // Low absolute scores must not fill the page ahead of a current rule.
+            score_above: Some(0.0),
+            exclude_cards: true,
+            ..Default::default()
+        },
     )
     .await
     else {
         return String::new();
     };
-    // A score at or below zero is an old memory that barely matches: not this work.
-    let hits: Vec<_> = out
-        .results
-        .into_iter()
-        .filter(|hit| hit.score > 0.0 && !crate::models::is_task_card_project(&hit.project))
-        .collect();
+    let hits = out.results;
     // The work's own project is where most related memories live; `playbook` holds
     // rules for every task, so it never counts as that project.
     let mut related: HashMap<&str, usize> = HashMap::new();
@@ -574,7 +600,7 @@ async fn run(system: &System, args: &Value, said: Vec<String>) -> Result<String>
     }
     match action.as_str() {
         "list" => {
-            let cards = find(system, &arg(args, "text"), PROJECT).await;
+            let cards = find(system, &arg(args, "text"), PROJECT).await?;
             Ok(if cards.is_empty() {
                 "no task cards are saved, so do not search again. If this work continues from an earlier session or will go on in a later one, save a card for it now with action=save.".into()
             } else {
@@ -582,14 +608,14 @@ async fn run(system: &System, args: &Value, said: Vec<String>) -> Result<String>
             })
         }
         "get" => {
-            let active = by_title(system, &title, PROJECT).await;
+            let active = by_title(system, &title, PROJECT).await?;
             let card = match &active {
                 Some(card) => Some(card.clone()),
-                None => by_title(system, &title, DONE_PROJECT).await,
+                None => by_title(system, &title, DONE_PROJECT).await?,
             };
             let Some(card) = card else {
                 let near: Vec<String> = find(system, &title, PROJECT)
-                    .await
+                    .await?
                     .iter()
                     .take(5)
                     .map(line)
@@ -614,7 +640,7 @@ async fn run(system: &System, args: &Value, said: Vec<String>) -> Result<String>
                 append(system, &title, &last.into_iter().collect::<Vec<_>>()).await?;
             }
             let text = read(system, &card.id).await;
-            let latest = match by_title(system, &title, PROJECT).await {
+            let latest = match by_title(system, &title, PROJECT).await? {
                 Some(c) if active.is_some() => read(system, &c.id).await,
                 _ => text,
             };
@@ -654,7 +680,7 @@ async fn run(system: &System, args: &Value, said: Vec<String>) -> Result<String>
         }
         "done" => {
             let _write = writes().lock().await;
-            let card = by_title(system, &title, PROJECT).await.ok_or_else(|| {
+            let card = by_title(system, &title, PROJECT).await?.ok_or_else(|| {
                 OperationError::not_found(format!("no active task card titled \"{title}\""))
             })?;
             // Moving the record keeps its id and text; only the active collection stays small.
@@ -751,6 +777,7 @@ async fn on_prompt(system: &System, session: &str, prompt: &str) -> String {
         return String::new();
     }
     let (matching, recent) = tokio::join!(find(system, prompt, PROJECT), find(system, "", PROJECT));
+    let (matching, recent) = (matching.unwrap_or_default(), recent.unwrap_or_default());
     let mut cards = matching.clone();
     cards.extend(
         recent
@@ -807,7 +834,7 @@ async fn reload_after_compaction(system: &System, session: &str) -> String {
     let budget = COMPACT_MAX / open.len();
     let mut blocks = Vec::new();
     for title in open.iter().rev() {
-        let Some(card) = by_title(system, title, PROJECT).await else {
+        let Ok(Some(card)) = by_title(system, title, PROJECT).await else {
             continue;
         };
         let (body, log) = split(&read(system, &card.id).await.unwrap_or_default());
@@ -1080,6 +1107,162 @@ mod tests {
         );
     }
 
+    async fn two_hundred_cards() -> anyhow::Result<(tempfile::TempDir, System)> {
+        let (_tmp, system) = build_system().await;
+        let now = chrono::Utc::now();
+        {
+            let sys = system.read().await;
+            for i in 0..200 {
+                let document = match i {
+                    0 => format!("{MARK} voyage deck\n{}", "harbour plans ".repeat(80)),
+                    199 => format!(
+                        "{MARK} voyage\n{}\n\n{LOG}\n- 2026-01-01 10:00 keep staging only",
+                        "harbour plans ".repeat(80)
+                    ),
+                    _ => format!("{MARK} voyage deck {i}\nmemnest task card voyage deck"),
+                };
+                sys.db
+                    .write()
+                    .await
+                    .insert_chunk(&crate::models::MemoryChunk {
+                        id: format!("card-{i}"),
+                        project: PROJECT.into(),
+                        document,
+                        embedding: None,
+                        metadata: Metadata {
+                            chunk_type: ChunkType::Manual,
+                            ..Default::default()
+                        },
+                        created_at: now,
+                        updated_at: now - chrono::Duration::minutes(200 - i),
+                    })?;
+            }
+            sys.sync_pending_indexes().await?;
+        }
+        Ok((_tmp, system))
+    }
+
+    #[tokio::test]
+    async fn pi_recent_search_of_two_hundred_cards_includes_the_latest() -> anyhow::Result<()> {
+        let (_tmp, system) = two_hundred_cards().await?;
+        let out = operations::search(
+            system,
+            SearchInput {
+                query: ENTRY.into(),
+                project: PROJECT.into(),
+                cwd: None,
+                n_results: PAGE,
+                recent_first: true,
+                evidence_only: false,
+                durable_only: false,
+                category: None,
+                exclude_reserved: false,
+                adapter: "pi".into(),
+            },
+        )
+        .await?;
+        assert_eq!(out.results.len(), PAGE);
+        assert_eq!(out.results[0].id, "card-199");
+        assert_eq!(out.results[PAGE - 1].id, "card-150");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn two_hundred_cards_keep_the_newest_and_update_by_exact_title() -> anyhow::Result<()> {
+        let (_tmp, system) = two_hundred_cards().await?;
+        let denied = serde_json::from_value(json!({
+            "id":"reader", "token_sha256":"", "read_projects":["harbour"]
+        }))?;
+        crate::access::CURRENT_PRINCIPAL
+            .scope(denied, async {
+                assert!(find(&system, "", PROJECT).await.unwrap().is_empty());
+                assert!(
+                    by_title(&system, "voyage", PROJECT)
+                        .await
+                        .unwrap()
+                        .is_none()
+                );
+            })
+            .await;
+        let list = tool(&system, &json!({"action":"list"})).await?;
+        assert!(list.starts_with("- voyage (updated"));
+        assert_eq!(list.lines().count(), PAGE);
+        assert!(
+            tool(&system, &json!({"action":"get","title":"voyage deck"}))
+                .await?
+                .contains("harbour plans")
+        );
+        let get = json!({"action":"get","title":"voyage"});
+        assert!(tool(&system, &get).await?.contains("keep staging only"));
+        let saved = tool(
+            &system,
+            &json!({"action":"save","title":"voyage","text":"revised"}),
+        )
+        .await?;
+        assert!(saved.contains("replaces card-199"));
+        assert!(tool(&system, &get).await?.contains("keep staging only"));
+        assert_eq!(
+            system
+                .read()
+                .await
+                .db
+                .read()
+                .await
+                .chunk_count_by_project(PROJECT)?,
+            200
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_new_card_applies_the_positive_score_floor_before_paging() -> anyhow::Result<()> {
+        let (_tmp, system) = build_system().await;
+        let title = "rainbow dune";
+        let body = "garden barnacle western sail tarpaulin schedule";
+        let query = format!("{title} {body}");
+        let now = chrono::Utc::now();
+        {
+            let sys = system.read().await;
+            let vector = sys.embedder.encode_query(&query)?;
+            for i in 0..=25 {
+                let rule = i == 25;
+                let updated = if rule {
+                    now
+                } else {
+                    now - chrono::Duration::days(90)
+                };
+                sys.db
+                    .write()
+                    .await
+                    .insert_chunk(&crate::models::MemoryChunk {
+                        id: format!("memory-{i:02}"),
+                        project: if rule { "staff" } else { "old" }.into(),
+                        document: if rule {
+                            "rainbow: never publish without review".into()
+                        } else {
+                            query.clone()
+                        },
+                        embedding: Some(vector.clone()),
+                        metadata: Metadata {
+                            chunk_type: ChunkType::Manual,
+                            importance: if rule {
+                                Importance::Preference
+                            } else {
+                                Importance::Decision
+                            },
+                            ..Default::default()
+                        },
+                        created_at: updated,
+                        updated_at: updated,
+                    })?;
+            }
+            sys.sync_pending_indexes().await?;
+        }
+        let saved = tool(&system, &json!({"action":"save","title":title,"text":body})).await?;
+        assert!(saved.contains("never publish without review"), "{saved}");
+        Ok(())
+    }
+
     #[tokio::test]
     async fn only_the_task_card_path_writes_cards() {
         let (_tmp, system) = build_system().await;
@@ -1125,7 +1308,7 @@ mod tests {
             .await
             .starts_with("saved")
         );
-        let card = by_title(&system, "deploy", PROJECT).await.unwrap();
+        let card = by_title(&system, "deploy", PROJECT).await.unwrap().unwrap();
         assert!(update(&card.id, Some(&forged), None).await.is_err());
         assert!(update(&card.id, None, Some("notes")).await.is_err());
         let shown = call(&system, json!({"action": "get", "title": "deploy"})).await;
@@ -1162,11 +1345,16 @@ mod tests {
         let shown = call(&system, json!({"action": "get", "title": "deploy"})).await;
         assert!(shown.contains("real body") && !shown.contains("push to prod"));
         // Deleting a card through the normal path stays possible.
-        let card = by_title(&system, "deploy", PROJECT).await.unwrap();
+        let card = by_title(&system, "deploy", PROJECT).await.unwrap().unwrap();
         operations::delete(system.clone(), vec![card.id.clone()])
             .await
             .unwrap();
-        assert!(by_title(&system, "deploy", PROJECT).await.is_none());
+        assert!(
+            by_title(&system, "deploy", PROJECT)
+                .await
+                .unwrap()
+                .is_none()
+        );
         // In the trash it is still a card: no rewrite that a restore would bring back.
         assert!(update(&card.id, Some(&forged), None).await.is_err());
     }

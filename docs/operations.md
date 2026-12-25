@@ -10,7 +10,7 @@ For what memnest is and how to connect an agent, start at the [README](../README
 
 ## Requirements
 
-Core v0.7.0 provides Linux x86_64 and Arm64 binaries, an Apple Silicon macOS binary and a 64-bit x86 Windows binary, which need neither Git nor Rust. Its integrated setup requires Python 3; on Python 3.10 it leaves an existing Codex `config.toml` unchanged because validating it needs Python 3.11. Building from source also needs Git and a Rust toolchain with Rust 1.89 or newer. The first embedding operation needs internet access to download the configured model. Intel Macs have no prebuilt onnxruntime and need a source build.
+Core v0.8.0 provides Linux x86_64 and Arm64 binaries, an Apple Silicon macOS binary and a 64-bit x86 Windows binary, which need neither Git nor Rust. Its integrated setup requires Python 3; on Python 3.10 it leaves an existing Codex `config.toml` unchanged because validating it needs Python 3.11. Building from source also needs Git and a Rust toolchain with Rust 1.89 or newer. The first embedding operation needs internet access to download the configured model. Intel Macs have no prebuilt onnxruntime and need a source build.
 
 Linux setup requires `systemctl` and `systemd-analyze` from systemd. The latter is used read-only to inspect user or system unit search paths before an upgrade. The optional package under `pi-extension/` lists its own runtime requirements in its package README.
 
@@ -25,13 +25,13 @@ cargo build --release
 
 ### One-command setup
 
-For the v0.7.0 Linux release, download and review the installer before running it:
+For the v0.8.0 Linux release, download and review the installer before running it:
 
 ```bash
 installer="$(mktemp)"
-curl -fsSL https://raw.githubusercontent.com/Blue-B/memnest/v0.7.0/core/scripts/install.sh \
+curl -fsSL https://raw.githubusercontent.com/Blue-B/memnest/v0.8.0/core/scripts/install.sh \
   -o "$installer"
-VERSION=v0.7.0 bash "$installer" --user
+VERSION=v0.8.0 bash "$installer" --user
 ```
 
 From a source checkout, run this from `core/` after building:
@@ -83,7 +83,7 @@ Restore client configuration before using `--remove-data`, because setup manifes
 ~/.local/share/memnest/scripts/uninstall-macos.sh         # macOS
 ```
 
-Pass `--remove-data` only when the retained store and setup backups should be permanently deleted. Uninstall does not guess which shared client entries the user still wants; use the exact manifest restore command first to roll those back.
+Pass `--remove-data` only when the retained store, its daily backup and setup backups should be permanently deleted. Uninstall does not guess which shared client entries the user still wants; use the exact manifest restore command first to roll those back.
 
 Validate an installed macOS service with `scripts/validate-installed-macos.sh`. Core CI runs install, reinstall, validation with restart, and `--remove-data` removal on a GitHub-hosted macOS 15 runner. Login persistence across a reboot is not tested. The archive is not signed or notarized: `curl` downloads are not quarantined, but an archive downloaded through a browser may need Gatekeeper approval.
 
@@ -133,7 +133,7 @@ powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\memnest\scripts\supp
 powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\memnest\scripts\uninstall-windows.ps1"
 ```
 
-Uninstall removes both tasks, the `PATH` entry and `%LOCALAPPDATA%\memnest`. It keeps `%USERPROFILE%\.memnest` unless you pass `-RemoveData`. Restore client configuration first, as on Linux. Logs are `%LOCALAPPDATA%\memnest\logs\server.log` and `watch.log`; by default only errors are written.
+Uninstall removes both tasks, the `PATH` entry and `%LOCALAPPDATA%\memnest`. It keeps `%USERPROFILE%\.memnest` and the daily backup beside it unless you pass `-RemoveData`. Restore client configuration first, as on Linux. Logs are `%LOCALAPPDATA%\memnest\logs\server.log` and `watch.log`; by default only errors are written.
 
 Earlier versions of `install-windows.ps1` registered an elevated WinSW service with data in `%ProgramData%\Memnest`. That mode is gone, because a service account cannot read your transcripts. If you used it, back up with `memnest --data-dir "$env:ProgramData\Memnest\data" --backup-dir <folder>`, stop and uninstall the service from an elevated prompt (`%ProgramData%\Memnest\app\memnest-service.exe stop`, then `uninstall`), install as above, and run `memnest --restore-dir <folder>` while the `Memnest` task is stopped.
 
@@ -176,6 +176,16 @@ curl -s http://127.0.0.1:3111/prune \
 
 Real prune and lifecycle operations append records to `<data-dir>/audit.log`. `/health` reports the latest lifecycle run. `/stats` reports collection sizes, age buckets, disk use, and cleanup recommendations.
 
+### Conversation turns stored twice
+
+Version 0.7.0 and earlier could store a turn again after its transcript file was rewritten, and could store Claude Code's copy of a pi conversation next to the original. `memnest dedupe` counts those copies and changes nothing. To move them to the trash, stop the service and the watcher first:
+
+```bash
+memnest --data-dir ~/.memnest dedupe --apply
+```
+
+A turn counts as a copy only when its origin shows it, so something you said twice stays. The command prints the file to send to `/restore` if you want the copies back while they are in the trash.
+
 ## Monitoring
 
 `memnest status` reports the server address, the conversation watcher's heartbeat, and the last successful transcript write. A missing or stale heartbeat is printed as a warning even when the memory server itself is reachable.
@@ -208,6 +218,20 @@ memnest --data-dir ~/.memnest --restore-dir ~/memnest-backup --force
 
 The backup includes `master.key`, so anyone who can read the backup can decrypt the vault. Store the backup like a password; the command prints a reminder. Keep a second protected copy of that key as well.
 
+### Daily backup
+
+The service also backs itself up once per UTC day, into `<data-dir>.backups/daily-YYYY-MM-DD` next to the data directory (`~/.memnest.backups` by default). It checks when it starts and then every hour, so a computer that was off gets its backup soon after the service starts. The database inside is compressed (`memory.db.zst`).
+
+Only the newest backup is kept. The previous one is removed after the new one has been written and checked. It stays if the new database is less than half its size, because a lost store that restarted empty would otherwise replace the last good copy. When a backup fails, for example for lack of disk space, the previous one stays and `memnest status` says so.
+
+Stop the service and restore it like any other backup:
+
+```bash
+memnest --data-dir ~/.memnest --restore-dir ~/.memnest.backups/daily-YYYY-MM-DD --force
+```
+
+Version 0.7.0 and earlier cannot restore it. It contains `master.key` and is on the same disk, so use `--backup-dir` with another disk to cover a disk failure. A purged memory can remain in it until the next day's backup.
+
 New vault rows use `$enc2$` ciphertext whose AES-GCM associated data includes the secret key or server name. Moving ciphertext to another row therefore fails decryption. Existing `$enc$` rows use the compatibility decrypt path and remain readable until rewritten. Model-facing secret tools are hidden unless `MEMNEST_EXPOSE_SECRET_TOOLS=1`.
 
 The HTTP vault API (`/secrets` and `/secrets/{key}`) always needs a bearer token. With `MEMNEST_TOKEN` or an access policy, that is the token you already use (an administrator's in policy mode). With neither, it is the per-install token the service writes to `<data-dir>/api-token` (mode 0600) at first start:
@@ -228,6 +252,8 @@ memnest --data-dir ~/.memnest                    # HTTP API and MCP over POST /m
 memnest --mcp --data-dir ~/.memnest              # stdio MCP server
 memnest hook                                     # answer a host prompt hook with task cards
 memnest watch                                    # follow session transcripts and store new turns
+memnest search <words>                           # search transcript files; no service or model
+memnest dedupe                                   # count conversation turns stored twice
 memnest --doctor --data-dir ~/.memnest           # environment and store checks
 memnest --warmup-embedding --data-dir ~/.memnest # download the model ahead of first use
 memnest --help
@@ -235,7 +261,7 @@ memnest --help
 
 Common options: `--host`, `--port`, `--data-dir`, `--backup-dir`, `--restore-dir`, `--import-jsonl`.
 
-`hook` reads a host's hook payload on stdin and writes the reply on stdout, choosing the shape from the payload unless `--format` pins it. It never blocks a prompt: an unreachable service means no output and exit 0. `watch` is the single automatic capture path for Claude Code, pi, and Codex transcripts. It stores changed file positions transactionally in `watch-cursors.db`; `watch-state.json` holds liveness and format information. A v1/v2 JSON snapshot is imported on first start. Offline downgrade: stop the watcher, use the **new** binary's `memnest --data-dir DIR watch-export` to write portable JSON to a separate private file, verify success, then replace `DIR/watch-state.json` with that file before starting the old watcher. Keep the database; re-upgrading imports that snapshot. The watcher follows new files from the end unless `--backfill` asks for existing history, and advances only after storage succeeds or an idempotent retry is confirmed. Both talk to the service over HTTP and take `--url`, falling back to `MEMNEST_URL`.
+`hook` reads a host's hook payload on stdin and writes the reply on stdout, choosing the shape from the payload unless `--format` pins it. It never blocks a prompt: an unreachable service means no output and exit 0. `watch` is the single automatic capture path for Claude Code, pi, and Codex transcripts. It stores changed file positions transactionally in `watch-cursors.db`; `watch-state.json` holds liveness and format information. A v1/v2 JSON snapshot is imported on first start. Offline downgrade: stop the watcher, use the **new** binary's `memnest --data-dir DIR watch-export` to write portable JSON to a separate private file, verify success, then replace `DIR/watch-state.json` with that file before starting the old watcher. Keep the database; re-upgrading imports that snapshot. Files it has not seen before are followed from their end at startup unless `--backfill` asks for existing history; a conversation that begins while it runs is read from its first message. It advances only after storage succeeds or an idempotent retry is confirmed. Both talk to the service over HTTP and take `--url`, falling back to `MEMNEST_URL`.
 
 For previously tracked history, use `memnest watch --path /absolute/original/session.jsonl --backfill --once --dry-run` to preview, then remove `--dry-run` to import. This explicit replay ignores but never changes live watch cursors, processes complete history across bounded read batches, and reports new versus skipped chunks. A failed import exits nonzero; retrying the same original source uses existing deduplication and deletion tombstones. Preview counts eligible text, not DB omissions. See [history import](history-import.md) for the validation plan and identity limitations.
 
