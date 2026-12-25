@@ -1098,12 +1098,12 @@ impl Database {
         last: &str,
     ) -> Result<Vec<String>> {
         let conn = self.pool.get()?;
-        // `+` keeps SQLite on the session index: the time range only saves
-        // parsing the metadata of the other turns.
+        // Name the index. A store without `ANALYZE` statistics, which is every new
+        // one, otherwise reads all turns of the folder for each session.
         let mut stmt = conn.prepare_cached(
-            "SELECT id FROM chunks WHERE +project = ?1
+            "SELECT id FROM chunks INDEXED BY idx_chunks_session WHERE project = ?1
             AND json_extract(metadata, '$.session_id') = ?2
-            AND +created_at BETWEEN ?5 AND ?6
+            AND created_at BETWEEN ?5 AND ?6
             AND json_extract(metadata, '$.source') = ?3
             AND json_extract(metadata, '$.cwd') IS ?4
             ORDER BY created_at ASC, id ASC",

@@ -52,11 +52,11 @@ coding-work records. They count whether the memory was found, not whether a mode
 
 | The exact line that holds the answer | 0.7.0 | 0.8.0 |
 |---|---|---|
-| ranked first | 43.9% | 43.8% |
-| in the first 5 | 71.4% | 71.3% |
-| in the first 10 | 79.8% | 79.4% |
+| ranked first | 44.0% | 43.9% |
+| in the first 5 | 71.2% | 71.2% |
+| in the first 10 | 79.9% | 79.5% |
 
-These conversations are all the same age and kind, so this checks that nothing got worse. It cannot show the effect on older saved memories, which is what the change is for. On this small store (5,882 memories) a search took longer: a median of 68 ms instead of 48 ms, from 240 questions put to both versions in turn on a machine with other work running.
+These conversations are all the same age and kind, so this checks that nothing got worse. It cannot show the effect on older saved memories, which is what the change is for. The median search took 51 ms instead of 56 ms, from 240 questions put to both versions in turn on a machine with other work running.
 
 ## What is measured, and what is not
 
