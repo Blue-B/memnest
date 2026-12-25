@@ -29,8 +29,8 @@ memnest records your Claude Code, Codex and pi conversations on your own machine
 </p>
 
 - Conversations are stored as they were written, with passwords and keys masked. No model summarizes them first, so saving costs nothing and the original wording is still there months later.
-- Search uses both words and meaning from the first start, in Korean, English and other languages.
-- Claude Code, Codex and pi share one store, so what you decided in one can be looked up in another.
+- Ask in your own language. Search uses both words and meaning without any setup, and a question in Korean finds a conversation in English.
+- Every session of Claude Code, Codex and pi shares one server. What you decided in one can be looked up in another, and the search model is loaded once, not once per session.
 - It is one Rust binary and one SQLite file on your computer. You need no account, API key or Docker.
 
 ## Install
@@ -110,9 +110,21 @@ Many memory tools let a model read your conversations and keep the notes it writ
 
 <sub>From each project's own documentation, 25 December 2026. Most of them can be configured differently.</sub>
 
+We gave the tools that run without a model provider the same passages and asked 300 questions in each column, the way an agent would. This is how often the right conversation was among the first five results:
+
+| | English question, English text | Korean question, Korean text | Korean question, English text |
+| --- | :---: | :---: | :---: |
+| **memnest** | 99% | 91% | 83% |
+| MemPalace, multilingual model chosen at setup | 97% | 90% | 91% |
+| MemPalace, default model | 98% | 4% | 11% |
+| Atuin Threads | 86% | 56% | 8% |
+| deja-vu | 82% | 61% | 5% |
+
+With ten agent sessions open, memnest took 0.9 GB while all of them searched at once and 0.05 GB after a pause. MemPalace starts a server for each session and took 1.8 GB, or 4.3 GB with the multilingual model. deja-vu took 0.2 GB. [How this was measured](docs/benchmarks.md#compared-with-other-tools)
+
 memnest also has [task cards](docs/task-cards.md) for work that spans several days, and an encrypted vault for passwords.
 
-Another tool may suit you better in some cases. claude-mem and Hindsight add past context to every new session on their own, while memnest does that only for task cards. Atuin keeps tool output and syncs between computers. deja-vu reads the sessions of 55 agents. memnest has no web viewer and no cloud sync.
+Another tool may suit you better in some cases. claude-mem and Hindsight add past context to every new session on their own, while memnest does that only for task cards. MemPalace with its multilingual model is better at finding English text from a Korean question. Atuin keeps tool output and syncs between computers. deja-vu reads the sessions of 55 agents. memnest has no web viewer and no cloud sync.
 
 ## How it works
 

@@ -63,7 +63,7 @@ A record that is first in both lists gets 1.0. The word list counts half as much
 
 | Signal | Effect on the order |
 | --- | --- |
-| Position after merging | up to +0.10, or +0.049 without a shared word |
+| Position after merging | up to +0.10 |
 | Share of the question's words found in the text | up to +0.08 |
 | The turn before or after also matches | up to +0.015 |
 | Kind and importance | a saved fact ends up 0.08 above a conversation turn |
@@ -71,7 +71,7 @@ A record that is first in both lists gets 1.0. The word list counts half as much
 
 The first two rows decide most results. Kind and age mainly settle close calls.
 
-A record has to share a word with the question or be close enough in meaning (cosine distance 0.7 or less). At most three records get in on meaning alone.
+A record has to share a word with the question or be close enough in meaning (cosine distance 0.7 or less). A question in another language than the text usually shares no word with it, so its results are ordered by meaning alone.
 
 Finally, maximal marginal relevance (MMR, λ = 0.5) removes near-duplicates, so three copies of one conversation do not fill the answer.
 
