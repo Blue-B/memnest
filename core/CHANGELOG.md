@@ -10,6 +10,11 @@ All notable changes to the `memnest` Rust engine are recorded here.
 
 - The watcher is told by the operating system which session files change. It used to list every session folder every 5 seconds. With 3,600 session files and several agents at work it used 0.5 s of processor time in 143 seconds instead of 4.1 s, and a message sent after a pause is stored after 1 second instead of up to 5. All folders are still listed once a minute, because network drives and WSL's `/mnt/c` report nothing.
 
+### Fixed
+
+- Results that share no word with the question were ordered by age instead of by how well they fit. This hit questions in one language about text in another. For 300 Korean questions about English passages, the right one is now first for 66% instead of 28%.
+- A search for more than 3 results returned only 3 when none of them shared a word with the question.
+
 ## [0.8.0] - 2026-12-25
 
 ### Added

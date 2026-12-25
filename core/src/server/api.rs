@@ -730,8 +730,10 @@ pub(crate) async fn hybrid_search_embedded(
         .collect();
     let mut identifier_matches = std::collections::HashSet::new();
     let distance_cutoff = sys.config.distance_cutoff;
+    // Matches by meaning alone fill the page the caller asked for. A question in
+    // one language about text in another has no other kind of match.
     let vector_only_budget = if allow_semantic_fallback {
-        sys.config.low_relevance_fallback
+        sys.config.low_relevance_fallback.max(n_results)
     } else {
         0
     };
@@ -779,12 +781,8 @@ pub(crate) async fn hybrid_search_embedded(
             if !lexical_match && (!vector_hit || vector_only_used >= vector_only_budget) {
                 continue;
             }
-            let mut rank_score = sys.config.fusion_max_score * score;
-            if keyword_ratio == 0.0 {
-                rank_score = rank_score.min(sys.config.no_keyword_score_cap);
-            }
-            let relevance =
-                rank_score + keyword_bonus_from_ratio(keyword_ratio, sys.config.keyword_max_bonus);
+            let relevance = sys.config.fusion_max_score * score
+                + keyword_bonus_from_ratio(keyword_ratio, sys.config.keyword_max_bonus);
             let prior =
                 importance_bonus(&c.metadata.importance) + type_bonus(&c.metadata.chunk_type);
             let age = recency_penalty(
@@ -795,7 +793,12 @@ pub(crate) async fn hybrid_search_embedded(
             // Preserve absolute scores for task cards and cross-project hints.
             // For ordering, the type spread (0.083) and age (0.03) together
             // must not outweigh a strong match (up to 0.18).
-            let absolute = relevance + prior - age;
+            let reported = if keyword_ratio == 0.0 {
+                relevance.min(sys.config.no_keyword_score_cap)
+            } else {
+                relevance
+            };
+            let absolute = reported + prior - age;
             if options.score_above.is_some_and(|floor| absolute <= floor) {
                 continue;
             }
@@ -2750,11 +2753,61 @@ mod ranking_sanity_tests {
         );
     }
 
-    /// Clients read the score as an absolute value: the pi extension injects a
-    /// saved memory at 0.25 or more, and a fresh saved memory starts at 0.20
-    /// (manual + knowledge). So the rank alone must stay below 0.05: a memory
-    /// that contains none of the question's keywords is never injected, however
-    /// high the two searches rank it.
+    /// Without a shared word the order comes from the meaning alone. A memory
+    /// from this morning that fits best must not fall behind newer ones that fit
+    /// less, and a page of five holds five.
+    #[tokio::test]
+    async fn a_question_in_another_language_keeps_the_nearest_memory_first() {
+        let (_tmp, system) = build_system().await;
+        remember_all(
+            &system,
+            "travel",
+            &[
+                "The night train to Vienna leaves at 22:40 from platform nine.",
+                "Rent a car only outside the old town; parking there is residents only.",
+                "Museum tickets are cheaper online and valid for two days.",
+                "The hotel serves breakfast until ten and stores luggage for free.",
+                "Tap water is safe to drink everywhere in the city.",
+                "Tip about ten percent in restaurants, rounding up is fine in cafes.",
+            ],
+        )
+        .await;
+        for (query, expected) in [
+            ("야간 열차는 몇 시에 출발해", "The night train"),
+            ("수돗물 마셔도 되나", "Tap water"),
+            ("식당에서 팁은 얼마나 줘야 해", "Tip about"),
+        ] {
+            let best = run_hybrid_search(
+                system.clone(),
+                query,
+                "travel",
+                5,
+                SearchOptions::default(),
+                None,
+            )
+            .await;
+            assert_eq!(best.len(), 5, "{query}");
+            assert!(
+                best[0].document.starts_with(expected),
+                "{query}: {}",
+                best[0].document
+            );
+            {
+                let sys = system.read().await;
+                let db = sys.db.write().await;
+                let mut chunk = db.get_chunk(&best[0].id).unwrap().unwrap();
+                chunk.updated_at -= chrono::Duration::hours(6);
+                db.insert_chunk(&chunk).unwrap();
+            }
+            let again = found(&system, query, "travel", 5).await;
+            assert!(again[0].starts_with(expected), "{query}: {again:?}");
+        }
+    }
+
+    /// Clients read the score as an absolute value, and a fresh saved memory
+    /// starts at 0.20 (manual + knowledge). The rank alone must stay below 0.05,
+    /// so that a memory with none of the question's keywords does not look like
+    /// one about the question, however high the two searches rank it.
     #[tokio::test]
     async fn a_memory_without_any_question_keyword_stays_below_the_injection_score() {
         let (_tmp, system) = build_system().await;

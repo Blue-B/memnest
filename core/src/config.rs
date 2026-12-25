@@ -20,10 +20,11 @@ pub struct Config {
     pub rrf_text_weight: f32,
     /// Score of a memory that both the vector and the keyword search rank first.
     pub fusion_max_score: f32,
-    /// Most the rank can add for a memory that contains none of the question's
-    /// keywords. Clients treat 0.05 above a saved memory's base score as "this
-    /// is about the question" (the pi extension injects at 0.25, a fresh manual
-    /// knowledge memory starts at 0.20), so rank alone has to stay below it.
+    /// Most the rank can add to the reported score of a memory that contains none
+    /// of the question's keywords. Clients read 0.05 above a saved memory's base
+    /// score as "this is about the question", so rank alone has to stay below it.
+    /// The order of the results does not use this cap: it would make the nearest
+    /// memories equal and leave the order to their age.
     pub no_keyword_score_cap: f32,
     /// Share of the best fused score of a conversation turn's previous or next
     /// turn (same captured transcript session) that is added to the turn's own
