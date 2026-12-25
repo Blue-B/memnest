@@ -55,7 +55,7 @@ For pi, add the extension:
 pi install npm:pi-memnest@0.8.0
 ```
 
-The first search downloads an embedding model of about 1.1 GB. See [installation](docs/install.md) for requirements, upgrades and other setups.
+It also downloads the embedding model, about 1.1 GB. See [installation](docs/install.md) for requirements, upgrades and other setups.
 
 ## Use it
 

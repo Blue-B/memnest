@@ -53,6 +53,15 @@ class SetupClientsTest(unittest.TestCase):
             self.assertFalse((home / ".codex" / "config.toml").exists())
             self.assertFalse((home / ".codex" / "hooks.json").exists())
 
+    def test_claude_entry_names_its_transport(self):
+        for before in ({}, {"mcpServers": {"memnest": {"url": "http://127.0.0.1:3111/mcp"}}}):
+            with self.subTest(before=before), tempfile.TemporaryDirectory() as directory:
+                home = pathlib.Path(directory)
+                (home / ".claude.json").write_text(json.dumps(before))
+                setup_clients.configure(home, pathlib.Path("/opt/memnest"), "http://127.0.0.1:3111", True)
+                entry = read_json(home / ".claude.json")["mcpServers"]["memnest"]
+                self.assertEqual(entry, {"type": "http", "url": "http://127.0.0.1:3111/mcp"})
+
     def test_windows_hook_command_runs_in_git_bash_and_cmd(self):
         binary = pathlib.PureWindowsPath(r"C:\Users\Kim Dev\AppData\Local\memnest\bin\memnest.exe")
         command = setup_clients.command_line([binary.as_posix(), "hook", "--url", "http://127.0.0.1:3111"], windows=True)
@@ -136,16 +145,50 @@ class SetupClientsTest(unittest.TestCase):
             self.assertEqual(read_json(home / ".claude.json")["mcpServers"]["memnest"]["url"], "http://custom/mcp")
             self.assertIn("http://custom/mcp", (home / ".codex" / "config.toml").read_text())
 
-    def test_without_tomllib_existing_codex_config_is_left_alone(self):
+    def test_without_tomllib_codex_is_extended_only_when_nothing_can_clash(self):
+        for original, extended in (
+            ('model = "o3"\n', True),
+            ('[mcp_servers.other]\nurl = "http://other/mcp"\n', True),
+            ('mcp_servers = { other = { url = "http://other/mcp" } }\n', False),
+            ('[mcp_servers]\nmemnest = { url = "http://custom/mcp" }\n', False),
+        ):
+            with self.subTest(original=original), tempfile.TemporaryDirectory() as directory:
+                home = pathlib.Path(directory)
+                config = home / ".codex" / "config.toml"
+                config.parent.mkdir()
+                config.write_text(original)
+                with mock.patch.object(setup_clients, "tomllib", None):
+                    setup_clients.configure(home, pathlib.Path("/opt/memnest"), "http://127.0.0.1:3111", True)
+                after = config.read_text()
+                self.assertEqual("[mcp_servers.memnest]" in after, extended)
+                self.assertTrue(after.startswith(original))
+                if not extended:
+                    self.assertEqual(after, original)
+                if setup_clients.tomllib is not None:
+                    setup_clients.tomllib.loads(after)
+
+    def test_remove_takes_out_only_memnest(self):
+        other_hook = {"hooks": [{"type": "command", "command": "other-tool hook"}]}
         with tempfile.TemporaryDirectory() as directory:
             home = pathlib.Path(directory)
+            (home / ".claude").mkdir()
             (home / ".codex").mkdir()
-            original = 'model = "o3"\n'
-            (home / ".codex" / "config.toml").write_text(original)
-            with mock.patch.object(setup_clients, "tomllib", None):
-                setup_clients.configure(home, pathlib.Path("/opt/memnest"), "http://127.0.0.1:3111", True)
-            self.assertEqual((home / ".codex" / "config.toml").read_text(), original)
-            self.assertEqual(read_json(home / ".claude.json")["mcpServers"]["memnest"]["url"], "http://127.0.0.1:3111/mcp")
+            (home / ".claude.json").write_text(json.dumps({"mcpServers": {"other": {"url": "http://other/mcp"}}}))
+            (home / ".claude" / "settings.json").write_text(json.dumps({"hooks": {"UserPromptSubmit": [other_hook]}}))
+            codex = 'model = "o3"\n\n[mcp_servers.other]\nurl = "http://other/mcp"\n'
+            (home / ".codex" / "config.toml").write_text(codex)
+            setup_clients.configure(home, pathlib.Path("/opt/memnest"), "http://127.0.0.1:3111", True)
+            # What an agent writes after setup has to survive.
+            claude = read_json(home / ".claude.json")
+            claude["oauthAccount"] = {"id": 1}
+            (home / ".claude.json").write_text(json.dumps(claude))
+            setup_clients.remove(home)
+            setup_clients.remove(home)
+            self.assertEqual(read_json(home / ".claude.json"), {"mcpServers": {"other": {"url": "http://other/mcp"}}, "oauthAccount": {"id": 1}})
+            self.assertEqual(read_json(home / ".claude" / "settings.json")["hooks"]["UserPromptSubmit"], [other_hook])
+            self.assertEqual((home / ".codex" / "config.toml").read_text().rstrip(), codex.rstrip())
+            for path in (".claude/settings.json", ".codex/hooks.json", ".cursor/mcp.json"):
+                self.assertNotIn("memnest", (home / path).read_text())
 
 
 if __name__ == "__main__":

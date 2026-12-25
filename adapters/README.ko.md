@@ -18,6 +18,8 @@ MCP를 지원하는 클라이언트는 코드를 만들지 않아도 됩니다. 
 }
 ```
 
+Claude Code에 직접 넣으려면 `claude mcp add --scope user --transport http memnest http://127.0.0.1:3111/mcp`를 실행하세요. 설정 파일에 적을 때는 `url` 옆에 `"type": "http"`도 있어야 합니다.
+
 프로세스를 직접 띄우는 방식만 지원하는 클라이언트는 stdio를 씁니다.
 
 ```json

@@ -75,14 +75,26 @@ if [ "$CONFIGURE_CLIENTS" = 1 ]; then
   python3 "$ROOT/scripts/setup-clients.py" --bin "$BIN" --url "$BASE_URL"
 fi
 if [ "$VERIFY" = 1 ]; then
-  python3 - "$BASE_URL" <<'PY'
-import json, sys, time, urllib.request
+  echo "Checking a test save and search. The first time this downloads the search model (about 1.1 GB)."
+  if [ "$OS" = Darwin ]; then LOGS="$HOME/Library/Logs/Memnest"
+  elif [ "$MODE" = user ]; then LOGS="journalctl --user -u memnest"
+  else LOGS="journalctl -u memnest"; fi
+  python3 - "$BASE_URL" "$LOGS" <<'PY'
+import json, sys, time, urllib.error, urllib.request
 base = sys.argv[1]
 marker = "memnest-setup-roundtrip-%d" % time.time_ns()
 def post(path, body):
     request = urllib.request.Request(base + path, json.dumps(body).encode(), {"content-type": "application/json"})
-    with urllib.request.urlopen(request, timeout=300) as response:
-        return json.load(response)
+    try:
+        with urllib.request.urlopen(request, timeout=3600) as response:
+            return json.load(response)
+    except (urllib.error.URLError, TimeoutError) as error:
+        raise SystemExit(
+            "memnest is installed and running, but the test save failed (%s).\n"
+            "Usually the search model could not be downloaded from huggingface.co. Until it is there,\n"
+            "nothing can be saved. Check the connection and run this installer again; a partial\n"
+            "download continues. Details: %s" % (error, sys.argv[2])
+        )
 created = post("/add", {"text": marker, "project": "memnest-setup-check"})
 found = post("/search", {"query": marker, "project": "memnest-setup-check", "n_results": 5})
 if marker not in json.dumps(found):
@@ -104,3 +116,7 @@ Rollback client changes: use the exact restore command printed above when setup 
 Uninstall: $UNINSTALL
 Data is retained unless --remove-data is explicitly passed to the uninstaller.
 EOF
+case ":$PATH:" in
+  *":$(dirname "$BIN"):"*) ;;
+  *) echo "$(dirname "$BIN") is not in your PATH. Open a new terminal, or run $BIN status." ;;
+esac

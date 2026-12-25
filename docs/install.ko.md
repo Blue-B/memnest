@@ -13,7 +13,7 @@
 | macOS | Apple Silicon, Python 3 |
 | Windows 10, 11(64비트 x86) | Visual C++ 재배포 가능 패키지(x64). Python 3은 에이전트를 연결할 때만 씀 |
 
-디스크는 1.5GB쯤 비워 두세요. 임베딩 모델만 1.1GB이고, 처음 저장하거나 검색할 때 내려받습니다.
+디스크는 1.5GB쯤 비워 두세요. 임베딩 모델만 1.1GB입니다. 설치할 때 huggingface.co에서 내려받고, 중간에 끊기면 설치 명령을 다시 실행해 이어받습니다.
 
 ## Linux와 macOS
 
@@ -68,7 +68,7 @@ memnest status
 
 ## 제거
 
-에이전트 설정을 되돌리려면 설치할 때 화면에 나온 복원 명령을 먼저 실행하세요. 그다음 제거합니다.
+프로그램을 지우고 Claude Code, Codex, Cursor 설정에서 memnest 항목만 뺍니다. 그 밖의 설정은 그대로 둡니다.
 
 ```bash
 ~/.local/share/memnest/scripts/uninstall-linux.sh --user   # Linux
@@ -88,8 +88,10 @@ WSL 안에서 Linux 설치 명령을 실행하세요. WSL 안에서 쓰는 에�
 Windows에서 실행하는 에이전트는 세션 파일을 Windows 쪽에 남깁니다. 그 파일도 수집하려면 수집기를 하나 더 실행하세요.
 
 ```bash
-memnest watch --path /mnt/c/Users/<사용자>/.claude/projects
+memnest --data-dir ~/.memnest-windows watch --path /mnt/c/Users/<사용자>/.claude/projects
 ```
+
+따로 지정한 데이터 폴더에는 이 두 번째 수집기가 어디까지 읽었는지만 저장됩니다. 메시지는 같은 서버로 갑니다.
 
 Windows용 memnest와 WSL용 memnest를 같은 포트로 함께 쓰지 마세요. WSL은 Windows와 `localhost`를 공유해서, 먼저 시작한 쪽이 양쪽 요청에 모두 답합니다.
 

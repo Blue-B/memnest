@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import shlex
 import shutil
 import subprocess
@@ -40,6 +41,14 @@ def load_json(path):
     if not isinstance(value, dict):
         raise ValueError(f"expected a JSON object in {path}")
     return value
+
+
+def is_memnest_hook(handler):
+    try:
+        argv = shlex.split(handler.get("command", ""))
+    except ValueError:
+        return False
+    return len(argv) >= 2 and pathlib.Path(argv[0]).stem == "memnest" and argv[1] == "hook"
 
 
 def digest(data):
@@ -97,8 +106,9 @@ def configure(home, binary, url, force_all):
     if codex and (home / ".codex" / "config.toml").exists():
         path = home / ".codex" / "config.toml"
         if tomllib is None:
-            # Without a TOML parser, leave an existing Codex config untouched.
-            codex, codex_unchecked = False, True
+            # Without a TOML parser, only add tables that cannot clash with what is there.
+            if re.search(r"^\s*mcp_servers\s*=|memnest", path.read_text(encoding="utf-8"), re.M):
+                codex, codex_unchecked = False, True
         else:
             try:
                 tomllib.loads(path.read_text(encoding="utf-8"))
@@ -140,30 +150,24 @@ def configure(home, binary, url, force_all):
     # Task cards need SessionStart and UserPromptSubmit hooks.
     cards_command = command_line([binary.as_posix(), "hook", "--url", url])
 
-    def ours(handler):
-        try:
-            argv = shlex.split(handler.get("command", ""))
-        except ValueError:
-            return False
-        return len(argv) >= 2 and pathlib.Path(argv[0]).stem == "memnest" and argv[1] == "hook"
-
     def add_hooks(cfg):
         events = cfg.setdefault("hooks", {})
         for event in ("SessionStart", "UserPromptSubmit"):
             groups = events.setdefault(event, [])
             handlers = [h for g in groups if isinstance(g, dict) for h in g.get("hooks", []) if isinstance(h, dict)]
-            if not any(ours(h) for h in handlers):
+            if not any(is_memnest_hook(h) for h in handlers):
                 groups.append({"hooks": [{"type": "command", "command": cards_command}]})
+
+    def add_claude_server(cfg):
+        entry = cfg.setdefault("mcpServers", {}).setdefault("memnest", {"url": url + "/mcp"})
+        # Claude Code skips an entry with a url and no type; setup up to 0.8.0 wrote one.
+        if isinstance(entry, dict) and "url" in entry:
+            entry.setdefault("type", "http")
 
     detected = []
     if claude:
         detected.append("Claude Code")
-        json_merge(
-            home / ".claude.json",
-            lambda cfg: cfg.setdefault("mcpServers", {}).setdefault("memnest", {"url": url + "/mcp"}),
-            save,
-            finish,
-        )
+        json_merge(home / ".claude.json", add_claude_server, save, finish)
 
         json_merge(home / ".claude" / "settings.json", add_hooks, save, finish)
 
@@ -221,6 +225,51 @@ def configure(home, binary, url, force_all):
         return manifest
     print("Client configs already current; no files changed.")
     return None
+
+
+def remove(home):
+    """Take out only what configure() added, so edits made since setup survive."""
+
+    def drop_server(cfg):
+        servers = cfg.get("mcpServers")
+        if isinstance(servers, dict):
+            servers.pop("memnest", None)
+
+    def drop_hooks(cfg):
+        events = cfg.get("hooks")
+        for event, groups in list(events.items()) if isinstance(events, dict) else []:
+            if not isinstance(groups, list):
+                continue
+            for group in groups:
+                if isinstance(group, dict) and isinstance(group.get("hooks"), list):
+                    group["hooks"] = [h for h in group["hooks"] if not (isinstance(h, dict) and is_memnest_hook(h))]
+            events[event] = [g for g in groups if not (isinstance(g, dict) and g.get("hooks") == [])]
+
+    for path, mutate in (
+        (home / ".claude.json", drop_server),
+        (home / ".claude" / "settings.json", drop_hooks),
+        (home / ".cursor" / "mcp.json", drop_server),
+        (home / ".codex" / "hooks.json", drop_hooks),
+    ):
+        if path.exists():
+            value = load_json(path)
+            before = json.dumps(value)
+            mutate(value)
+            if json.dumps(value) != before:
+                atomic_write(path, json.dumps(value, indent=2, ensure_ascii=False) + "\n")
+                print("removed memnest from " + str(path))
+    path = home / ".codex" / "config.toml"
+    if path.exists():
+        kept, skipping = [], False
+        for line in path.read_text(encoding="utf-8").splitlines(keepends=True):
+            if line.lstrip().startswith("["):
+                skipping = line.strip().startswith(("[mcp_servers.memnest]", "[mcp_servers.memnest."))
+            if not skipping:
+                kept.append(line)
+        text = "".join(kept)
+        if text != path.read_text(encoding="utf-8"):
+            atomic_write(path, text)
+            print("removed memnest from " + str(path))
 
 
 def restore(manifest_path, force=False):
@@ -282,6 +331,7 @@ def main():
     parser.add_argument("--all", action="store_true", help="configure all known JSON/TOML clients (mainly for validation)")
     # Removed in 0.7.0; still accepted so older install command lines keep working.
     parser.add_argument("--autocontext", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--remove", action="store_true", help="take the memnest entries out of the client configs")
     parser.add_argument("--restore", type=pathlib.Path)
     parser.add_argument("--force-restore", action="store_true", help="overwrite client changes made after setup")
     args = parser.parse_args()
@@ -289,7 +339,9 @@ def main():
         parser.error("--force-restore requires --restore")
     if args.autocontext:
         print("note: --autocontext was removed in memnest 0.7.0 and is ignored; task card hooks are installed as usual", file=sys.stderr)
-    if args.restore:
+    if args.remove:
+        remove(args.home.expanduser().resolve())
+    elif args.restore:
         restore(args.restore.expanduser().resolve(), args.force_restore)
     else:
         configure(args.home.expanduser().resolve(), args.bin.expanduser().resolve(), args.url.rstrip("/"), args.all)

@@ -189,7 +189,8 @@ if (-not $NoClients) {
     Write-Host "Python 3 was not found, so no client was configured. Either install Python and run"
     Write-Host "  python `"$InstallDir\scripts\setup-clients.py`" --bin `"$Exe`" --url $BaseUrl"
     Write-Host "or connect a client by hand:"
-    Write-Host "  MCP endpoint (Claude Code, Codex, Cursor, others): $BaseUrl/mcp"
+    Write-Host "  Claude Code: claude mcp add --scope user --transport http memnest $BaseUrl/mcp"
+    Write-Host "  MCP endpoint (Codex, Cursor, others): $BaseUrl/mcp"
     Write-Host "  Task card hook for SessionStart and UserPromptSubmit: `"$($Exe.Replace('\', '/'))`" hook --url $BaseUrl"
   }
 }

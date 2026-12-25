@@ -13,7 +13,7 @@
 | macOS | Apple Silicon, Python 3 |
 | Windows 10 or 11, 64-bit x86 | Visual C++ Redistributable (x64). Python 3 is only used to connect agents. |
 
-Plan for about 1.5 GB of disk space. The embedding model alone is 1.1 GB and is downloaded with the first save or search.
+Plan for about 1.5 GB of disk space. The embedding model alone is 1.1 GB. The installer downloads it from huggingface.co, and running the installer again continues an interrupted download.
 
 ## Linux and macOS
 
@@ -68,7 +68,7 @@ Upgrading from 0.7.0 or earlier needs no migration. If older versions stored som
 
 ## Uninstalling
 
-First restore the agent settings with the command the installer printed, if you want them back. Then run:
+This removes the program and takes memnest out of the settings of Claude Code, Codex and Cursor. Everything else in those settings stays as it is.
 
 ```bash
 ~/.local/share/memnest/scripts/uninstall-linux.sh --user   # Linux
@@ -88,8 +88,10 @@ Install memnest inside WSL with the Linux command. The agents that run inside WS
 A Windows agent writes its session files on the Windows side, so point a second watcher at them:
 
 ```bash
-memnest watch --path /mnt/c/Users/<name>/.claude/projects
+memnest --data-dir ~/.memnest-windows watch --path /mnt/c/Users/<name>/.claude/projects
 ```
+
+The extra data folder only holds the reading positions of this second watcher. The messages go to the same server.
 
 Do not run a Windows memnest and a WSL memnest on the same port. WSL shares `localhost` with Windows, and whichever starts first answers for both.
 

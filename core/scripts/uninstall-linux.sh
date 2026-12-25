@@ -37,10 +37,14 @@ else
   systemctl --user disable --now memnest-watch.service memnest.service 2>/dev/null || true
   rm -f "$HOME/.config/systemd/user/memnest.service" "$HOME/.config/systemd/user/memnest-watch.service"
   systemctl --user daemon-reload
+  # Hooks and MCP entries that point at the removed program would fail on every prompt.
+  python3 "$HOME/.local/share/memnest/scripts/setup-clients.py" --remove ||
+    echo "Could not clean the agent settings; remove the memnest entries by hand." >&2
   rm -f "$HOME/.local/bin/memnest"
   rm -rf "$HOME/.local/share/memnest"
   if [ "$REMOVE_DATA" = "1" ]; then
     rm -rf "$HOME/.memnest" "$HOME/.memnest.backups"
+    rm -f "$HOME/..memnest.writer.lock" "$HOME/..memnest.watch.lock"
   fi
 fi
 

@@ -38,6 +38,23 @@ try {
 }
 finally { $key.Close() }
 
+# Hooks and MCP entries that point at the removed program would fail on every prompt.
+$setupClients = Join-Path $InstallDir "scripts\setup-clients.py"
+if (Test-Path $setupClients) {
+  $cleaned = $false
+  # The Microsoft Store alias named python.exe exists without Python installed.
+  foreach ($candidate in @("py", "-3"), @("python"), @("python3")) {
+    if (-not (Get-Command $candidate[0] -ErrorAction SilentlyContinue)) { continue }
+    $candidateArguments = @($candidate | Select-Object -Skip 1) + @($setupClients, "--remove")
+    try {
+      & $candidate[0] @candidateArguments
+      if ($LASTEXITCODE -eq 0) { $cleaned = $true; break }
+    }
+    catch { }
+  }
+  if (-not $cleaned) { Write-Warning "Could not clean the agent settings; remove the memnest entries by hand." }
+}
+
 # Only what the installer put there: -InstallDir may be a folder that holds
 # other things. This script normally runs from $InstallDir\scripts; PowerShell
 # has already read it, so that directory can go.
@@ -52,8 +69,10 @@ if ($RemoveData) {
   foreach ($path in $DataDir, "$($DataDir.TrimEnd('\')).backups") {
     if (Test-Path $path) { Remove-Item -Recurse -Force $path }
   }
-  $lock = Join-Path (Split-Path -Parent $DataDir) ".$(Split-Path -Leaf $DataDir).writer.lock"
-  if (Test-Path $lock) { Remove-Item -Force $lock }
+  foreach ($kind in "writer", "watch") {
+    $lock = Join-Path (Split-Path -Parent $DataDir) ".$(Split-Path -Leaf $DataDir).$kind.lock"
+    if (Test-Path $lock) { Remove-Item -Force $lock }
+  }
 }
 
 # Releases before the per-user installer registered an elevated WinSW service.

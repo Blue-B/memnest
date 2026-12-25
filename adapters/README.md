@@ -18,6 +18,8 @@ Any client that speaks MCP can use memnest without extra code. Point it at the r
 }
 ```
 
+For Claude Code by hand: `claude mcp add --scope user --transport http memnest http://127.0.0.1:3111/mcp`. Its settings file also needs `"type": "http"` next to the `url`.
+
 A client that can only start its own process uses stdio:
 
 ```json

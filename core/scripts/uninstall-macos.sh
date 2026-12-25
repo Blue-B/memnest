@@ -35,12 +35,15 @@ for label in io.memnest.watch io.memnest.service; do
   done
 done
 rm -f "$HOME/Library/LaunchAgents/io.memnest.service.plist" "$HOME/Library/LaunchAgents/io.memnest.watch.plist"
+# Hooks and MCP entries that point at the removed program would fail on every prompt.
+python3 "$HOME/.local/share/memnest/scripts/setup-clients.py" --remove ||
+  echo "Could not clean the agent settings; remove the memnest entries by hand." >&2
 rm -f "${MEMNEST_BIN_DIR:-$HOME/.local/bin}/memnest"
 rm -rf -- "$HOME/.local/share/memnest"
 if [ "$REMOVE_DATA" = 1 ]; then
   rm -rf -- "$canonical_data" "$canonical_data.backups" "$HOME/Library/Logs/Memnest"
-  echo "Memnest launch agents, binary, data, daily backup, logs, and client-config backups removed. Client entries were left unchanged."
+  rm -f -- "$(dirname "$canonical_data")/.$(basename "$canonical_data")".{writer,watch}.lock
+  echo "Memnest launch agents, binary, data, daily backup, logs, and client-config backups removed."
 else
   echo "Memnest launch agents and binary removed. Data and timestamped client-config backups were retained."
-  echo "Each backup directory contains setup-clients.py and its exact restore manifest."
 fi
