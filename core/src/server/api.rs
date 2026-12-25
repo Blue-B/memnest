@@ -387,6 +387,7 @@ pub(crate) fn operation_error_response(error: super::operations::OperationError)
         super::operations::ErrorKind::NotFound => axum::http::StatusCode::NOT_FOUND,
         super::operations::ErrorKind::Conflict => axum::http::StatusCode::CONFLICT,
         super::operations::ErrorKind::Internal => axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+        super::operations::ErrorKind::Unavailable => axum::http::StatusCode::SERVICE_UNAVAILABLE,
     };
     let message = if matches!(error.kind, super::operations::ErrorKind::Internal) {
         "internal operation failed"
@@ -708,7 +709,10 @@ pub(crate) async fn hybrid_search_embedded(
         _ => keyword_match_ratio(document, &keywords) > 0.0,
     };
     let sys = system.read().await;
-    let allow_semantic_fallback = keywords.len() >= 2;
+    // One keyword is enough: a Japanese or Chinese sentence has no spaces and
+    // counts as one word, and a single word can be misspelled or in another
+    // language than the text.
+    let allow_semantic_fallback = !keywords.is_empty();
     let filter = crate::storage::SearchFilter {
         projects: scope.projects(),
         durable_only: options.durable_only,
@@ -1291,14 +1295,24 @@ pub(crate) async fn persist_chunk_async(
     // earlier memory so the caller can mark it as replaced.
 
     let transcript = is_transcript_chunk(&metadata);
+    let now = chrono::Utc::now();
+    // An imported conversation keeps its own dates. The parts of one long turn
+    // stay in order, and a wrong clock cannot put a record in the future.
+    let created_at = metadata
+        .said_at
+        .take()
+        .filter(|_| transcript)
+        .map(|at| at + chrono::Duration::microseconds(metadata.sequence.unwrap_or(1)))
+        .filter(|at| *at < now)
+        .unwrap_or(now);
     let chunk = MemoryChunk {
         id: id.clone(),
         project: project.clone(),
         document: text,
         embedding: Some(embedding.clone()),
         metadata,
-        created_at: chrono::Utc::now(),
-        updated_at: chrono::Utc::now(),
+        created_at,
+        updated_at: created_at,
     };
     let mut deduplicated = false;
     {
@@ -1474,6 +1488,7 @@ pub(crate) async fn update_impl(
     };
 
     let original_document = chunk.document.clone();
+    let (read_project, read_at) = (chunk.project.clone(), chunk.updated_at);
     let mut text_changed = false;
     if let Some(text) = req.text {
         if text.trim().is_empty() {
@@ -1590,13 +1605,25 @@ pub(crate) async fn update_impl(
         chunk.metadata.scope_project = Some(chunk.project.clone());
     }
     chunk.updated_at = chrono::Utc::now();
-    let stored = if let Some(superseded_id) = superseded_id {
-        sys.db
-            .write()
-            .await
-            .insert_superseding_chunk(&chunk, &superseded_id)
-    } else {
-        sys.db.write().await.insert_chunk(&chunk)
+    let stored = {
+        let db = sys.db.write().await;
+        // Embedding takes a while. Writing the row back would undo a delete or
+        // another update that finished in the meantime.
+        if !matches!(db.get_chunk(id), Ok(Some(current))
+            if current.updated_at == read_at && current.project == read_project)
+        {
+            out.insert("status".to_string(), serde_json::json!("conflict"));
+            out.insert(
+                "message".to_string(),
+                serde_json::json!("the memory changed during the update; read it again"),
+            );
+            return out;
+        }
+        if let Some(superseded_id) = superseded_id {
+            db.insert_superseding_chunk(&chunk, &superseded_id)
+        } else {
+            db.insert_chunk(&chunk)
+        }
     };
     match stored {
         Ok(()) => {}
@@ -2801,6 +2828,39 @@ mod ranking_sanity_tests {
             }
             let again = found(&system, query, "travel", 5).await;
             assert!(again[0].starts_with(expected), "{query}: {again:?}");
+        }
+    }
+
+    /// A sentence without spaces and a single word are one keyword each. Both must
+    /// reach the search by meaning, and a noun must not be cut to one syllable.
+    #[tokio::test]
+    async fn one_keyword_questions_are_searched_by_meaning_too() {
+        let (_tmp, system) = build_system().await;
+        remember_all(
+            &system,
+            "ops",
+            &[
+                "本番環境のデータベースは毎晩3時にバックアップされます。",
+                "生产数据库的备份保存在新加坡机房，保留三十天。",
+                "로그 파일 경로를 /var/log/orion/app.log 로 옮겼습니다.",
+                "The team photo is on the shared drive.",
+                "점심은 김치찌개로 정했습니다.",
+            ],
+        )
+        .await;
+        for (query, expected) in [
+            ("データベースのバックアップは何時ですか", "本番環境"),
+            ("数据库备份保存在哪里？", "生产数据库"),
+            ("경로", "로그 파일"),
+        ] {
+            let results = found(&system, query, "ops", 5).await;
+            assert!(
+                results
+                    .iter()
+                    .take(2)
+                    .any(|text| text.starts_with(expected)),
+                "{query}: {results:?}"
+            );
         }
     }
 

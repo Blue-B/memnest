@@ -35,7 +35,8 @@ memory_search query="스테이징 포트" cwd="/work/shop"
 MCP 클라이언트는 `cwd`나 `project` 중 하나를 꼭 넣어야 합니다. pi 확장은 지금 폴더를 자동으로 넣습니다.
 
 ```text
-[1] project=shop-api score=0.2531 id=manual_5ea65b71... doc_len=96
+[1] 2026-12-11 project=shop-api score=0.2531 id=manual_5ea65b71...
+    doc_len=96 returned_chars=96
     배포는 release 브랜치에서만 하고 금요일에는 하지 않는다.
 ```
 

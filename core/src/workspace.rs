@@ -22,7 +22,8 @@ pub enum SearchScope {
 impl SearchScope {
     pub fn explicit(project: impl Into<String>) -> Self {
         let project = project.into();
-        if project == "all" {
+        // Agents also write "ALL" and "*".
+        if project.eq_ignore_ascii_case("all") || project == "*" {
             Self::All
         } else {
             Self::Projects {

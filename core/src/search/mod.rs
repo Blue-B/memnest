@@ -52,8 +52,15 @@ pub fn extract_keywords(query: &str, min_len: usize) -> Vec<String> {
         .into_iter()
         .map(|t| t.trim())
         .filter(|t| t.chars().count() >= min_len)
-        .map(strip_korean_particles)
-        .filter(|t| t.chars().count() >= min_len)
+        .map(|t| {
+            // "경로", "회의" and "결과" only look like a noun with a particle.
+            let bare = strip_korean_particles(t);
+            if bare.chars().count() >= min_len {
+                bare
+            } else {
+                t.to_string()
+            }
+        })
         .filter(|t| !is_english_stopword(t))
         .map(|t| t.to_string())
         .collect()
@@ -104,6 +111,14 @@ mod keyword_tests {
         assert_eq!(
             extract_keywords("끝난 다음 처리할 일", 2),
             ["끝난", "다음", "처리할"]
+        );
+    }
+
+    #[test]
+    fn a_short_noun_that_ends_like_a_particle_stays_whole() {
+        assert_eq!(
+            extract_keywords("회의 결과 경로 속도를 회의에서", 2),
+            ["회의", "결과", "경로", "속도", "회의"]
         );
     }
 

@@ -23,6 +23,8 @@ pub enum ErrorKind {
     NotFound,
     Conflict,
     Internal,
+    /// Cannot work right now for a reason the user can remove.
+    Unavailable,
 }
 
 impl OperationError {
@@ -57,10 +59,30 @@ impl OperationError {
     pub fn internal(message: impl Into<String>) -> Self {
         let detail = message.into();
         tracing::error!(cause = %detail, "internal operation failed");
+        if let Some(advice) = fixable(&detail) {
+            return Self {
+                kind: ErrorKind::Unavailable,
+                message: advice.to_string(),
+            };
+        }
         Self {
             kind: ErrorKind::Internal,
             message: INTERNAL_ERROR_MESSAGE.to_string(),
         }
+    }
+}
+
+/// Two causes the user can remove. The texts are fixed, so nothing from the
+/// original error reaches a client.
+fn fixable(detail: &str) -> Option<&'static str> {
+    if detail.contains("failed to initialize embedding model") {
+        Some(
+            "the search model is not on this computer yet and could not be downloaded from huggingface.co. Check the internet connection, then try again; `memnest --doctor` shows details",
+        )
+    } else if detail.contains("disk is full") || detail.contains("No space left on device") {
+        Some("the disk is full. Free some space, then try again")
+    } else {
+        None
     }
 }
 
@@ -533,7 +555,7 @@ pub(crate) async fn resolve_search_scope(
     }
     let cwd = cwd.ok_or_else(|| {
         OperationError::bad(
-            "project or cwd is required; use project=all explicitly for cross-project search",
+            "add cwd with the absolute path of the folder you are working in, for example cwd=\"/home/me/shop\"; use project=\"all\" only to search every project (project or cwd is required)",
         )
     })?;
     let workspace =
@@ -550,6 +572,22 @@ pub(crate) async fn resolve_search_scope(
     crate::access::restrict_scope(SearchScope::Projects {
         primary: workspace.id,
         allowed,
+    })
+}
+
+/// Projects are named by memnest, not after the folder, so a guessed name looks
+/// like an empty memory. Say that the name is the problem.
+async fn unknown_project(
+    system: &Arc<RwLock<MemorySystem>>,
+    scope: &SearchScope,
+) -> Option<String> {
+    let name = scope.projects()?.first()?.clone();
+    let sys = system.read().await;
+    let records = sys.db.read().await.chunk_count_by_project(&name).ok()?;
+    (records == 0).then(|| {
+        format!(
+            "note: there is no project named {name:?}. Pass cwd with the absolute path of the folder, or project=\"all\"."
+        )
     })
 }
 
@@ -615,6 +653,8 @@ pub(super) async fn search_with_options(
             input.category,
         )
         .await
+    } else if items.is_empty() {
+        unknown_project(&system, &scope).await
     } else {
         None
     };

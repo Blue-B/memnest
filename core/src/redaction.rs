@@ -5,6 +5,9 @@ use regex::Regex;
 /// We redact these aggressively because false positives are rare.
 static HIGH_CONFIDENCE_PATTERNS: Lazy<Vec<Regex>> = Lazy::new(|| {
     vec![
+        // JSON Web Tokens: three base64url parts, header and payload are JSON objects.
+        // First and without a word boundary: GitHub App tokens are ghs_<app id>_<JWT>.
+        Regex::new(r#"eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"#).unwrap(),
         // OpenAI / Anthropic style API keys
         Regex::new(r#"(?-u:\b)(sk-[A-Za-z0-9][A-Za-z0-9_-]{16,})(?-u:\b)"#).unwrap(),
         // Slack bot, user, app-level and refresh tokens
@@ -14,9 +17,6 @@ static HIGH_CONFIDENCE_PATTERNS: Lazy<Vec<Regex>> = Lazy::new(|| {
         Regex::new(r#"(?-u:\b)(github_pat_[A-Za-z0-9_]{20,})(?-u:\b)"#).unwrap(),
         // AWS access keys, long-lived (AKIA) and temporary (ASIA)
         Regex::new(r#"(?-u:\b)((?:AKIA|ASIA)[0-9A-Z]{16})(?-u:\b)"#).unwrap(),
-        // JSON Web Tokens: three base64url parts, header and payload are JSON objects
-        Regex::new(r#"(?-u:\b)eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"#)
-            .unwrap(),
         // Stripe secret and restricted keys
         Regex::new(r#"(?-u:\b)((?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,})(?-u:\b)"#).unwrap(),
         // GitLab personal access tokens
@@ -26,9 +26,9 @@ static HIGH_CONFIDENCE_PATTERNS: Lazy<Vec<Regex>> = Lazy::new(|| {
         // Hugging Face access tokens
         Regex::new(r#"(?-u:\b)(hf_[A-Za-z0-9]{30,})(?-u:\b)"#).unwrap(),
         // PEM private keys
-        Regex::new(r#"-----BEGIN (RSA |OPENSSH |EC |DSA |)PRIVATE KEY-----[\s\S]*?-----END (RSA |OPENSSH |EC |DSA |)PRIVATE KEY-----"#).unwrap(),
+        Regex::new(r#"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----"#).unwrap(),
         // Google API keys
-        Regex::new(r#"(?-u:\b)(AIza[0-9A-Za-z_-]{35})(?-u:\b)"#).unwrap(),
+        Regex::new(r#"(?-u:\b)(AIza[0-9A-Za-z_-]{35})"#).unwrap(),
     ]
 });
 
@@ -39,6 +39,11 @@ static KV_PATTERNS: Lazy<Vec<Regex>> = Lazy::new(|| {
         // password/api_key/token: VALUE or = VALUE, also prefixed env names
         // (DB_PASSWORD=, GITHUB_TOKEN=) and JSON-quoted keys ("password": "...")
         Regex::new(r#"(?i)\b((?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|access[_-]?key|token|secret|password|passwd|pwd|authorization|bearer)(?:[_-][A-Za-z0-9]+)*)\b['\"]?\s*[:=]\s*['\"]?([^'\"\s,;]{8,})"#).unwrap(),
+        // camelCase names in JSON, as `aws sts` prints them. Only a quoted value, because
+        // code assigns to variables of these names all the time.
+        Regex::new(r#"(?i)\b((?:secret_?access_?key|(?:session|access|refresh|auth)token|clientsecret))\b['\"]?\s*[:=]\s*['\"][^'\"\s]{16,}"#).unwrap(),
+        // DB_PASS=, PGPASSWORD=
+        Regex::new(r#"\b([A-Z0-9_]*(?:PASS|PASSWORD|PASSWD))=['\"]?[^'\"\s;]{4,}"#).unwrap(),
     ]
 });
 
@@ -54,7 +59,7 @@ static BEARER_PATTERN: Lazy<Regex> =
 
 /// `scheme://user:password@host` keeps the user, masks the password.
 static URL_PASSWORD_PATTERN: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r#"(?i)(\b[a-z][a-z0-9+.-]*://[^/\s:@]+:)[^@\s/]{3,}@"#).unwrap());
+    Lazy::new(|| Regex::new(r#"(?i)(\b[a-z][a-z0-9+.-]*://[^/\s:@]*:)[^\s/'"`,<>]{3,}@"#).unwrap());
 
 /// Redact credentials in general memory text.
 ///
@@ -69,9 +74,26 @@ pub fn redact_text(input: &str) -> String {
             .replace_all(&output, "[REDACTED_SECRET]")
             .to_string();
     }
-    for pattern in KV_PATTERNS.iter() {
-        // Keep the key visible, mask the value only.
-        output = pattern.replace_all(&output, "$1: [REDACTED]").to_string();
+    for (index, pattern) in KV_PATTERNS.iter().enumerate() {
+        // Keep the key visible, mask the value only. `token: CancellationToken` and
+        // `token = next_token()` are code: a real token without a digit is rare. A
+        // quoted value or an environment name is not code.
+        output = pattern
+            .replace_all(&output, |caps: &regex::Captures<'_>| {
+                let key = caps[1].to_ascii_lowercase();
+                let named = ["pass", "pwd", "key"].iter().any(|word| key.contains(word));
+                let code = index == 0
+                    && !named
+                    && caps[1].bytes().any(|b| b.is_ascii_lowercase())
+                    && !caps[0][..caps[0].len() - caps[2].len()].ends_with(['"', '\''])
+                    && !caps[2].bytes().any(|b| b.is_ascii_digit());
+                if code {
+                    caps[0].to_string()
+                } else {
+                    format!("{}: [REDACTED]", &caps[1])
+                }
+            })
+            .into_owned();
     }
     output = KOREAN_PASSWORD
         .replace_all(&output, |caps: &regex::Captures<'_>| {
@@ -251,6 +273,44 @@ mod tests {
             redact_text(concat!("sk_live_", "51H8abcDEFghiJKLmnoPQRstu로 결제")),
             "[REDACTED_SECRET]로 결제"
         );
+    }
+
+    #[test]
+    fn redacts_shapes_that_used_to_slip_through() {
+        let jwt = concat!(
+            "eyJhbGciOiJIUzI1NiJ9",
+            ".eyJzdWIiOiIxMjM0NTY3ODkwIn0",
+            ".dBjftJeZ4CVPmB92K27uhbUJ"
+        );
+        for (input, expected) in [
+            (format!("ghs_1234567_{jwt}"), "ghs_1234567_[REDACTED_SECRET]"),
+            ("redis://:q8Zr5tYw@cache:6379/0".into(), "redis://:[REDACTED]@cache:6379/0"),
+            ("postgres://app:Summer@2026x@db/x".into(), "postgres://app:[REDACTED]@db/x"),
+            ("PGPASSWORD=q8Zr5tYw psql".into(), "PGPASSWORD: [REDACTED] psql"),
+            (
+                r#""SecretAccessKey": "wJalrXUtnFEMI/K7MDENG""#.into(),
+                r#""SecretAccessKey: [REDACTED]""#,
+            ),
+            (
+                "-----BEGIN ENCRYPTED PRIVATE KEY-----\nMIIFHDBO\n-----END ENCRYPTED PRIVATE KEY-----".into(),
+                "[REDACTED_SECRET]",
+            ),
+        ] {
+            assert_eq!(redact_text(&input), expected, "{input}");
+        }
+        for human in [
+            "JWT_SECRET=correcthorsebattery",
+            r#"client_secret: "correcthorsebattery""#,
+        ] {
+            assert!(!redact_text(human).contains("battery"), "{human}");
+        }
+        for code in [
+            "cancel_token: CancellationToken,",
+            "const token = getTokenFromHeader(req);",
+            r#""redis://a:6379","x@y""#,
+        ] {
+            assert_eq!(redact_text(code), code);
+        }
     }
 
     #[test]

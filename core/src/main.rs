@@ -9,7 +9,6 @@ use memnest::models::{ChunkType, Importance, MemoryChunk, Metadata};
 use memnest::{MemorySystem, config::Config};
 use serde::Deserialize;
 use std::io::{BufRead, BufReader, Write};
-use std::net::ToSocketAddrs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tracing::info;
@@ -161,6 +160,18 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let cli = Cli::parse();
+    // `memnest status | head` closes the pipe early. The server keeps ignoring
+    // the signal, or a client that hangs up would end it.
+    // SAFETY: restores the default action before any other thread writes.
+    #[cfg(unix)]
+    if matches!(
+        cli.command,
+        Some(CliCommand::Search(_) | CliCommand::Status { .. })
+    ) {
+        unsafe {
+            libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+        }
+    }
 
     let mut config = Config {
         api_port: cli.port,
@@ -246,20 +257,12 @@ async fn main() -> anyhow::Result<()> {
                     );
                     std::process::exit(code);
                 }
-                let reachable = service_reachable(&config.api_host, config.api_port);
+                let host = canonical_display_host(&config.api_host);
+                let state = service_state(&format!("http://{host}:{}", config.api_port)).await;
                 println!("memnest v{}", env!("CARGO_PKG_VERSION"));
                 // Report the address that was probed. "not reachable" alone is
                 // ambiguous once --host or --port move the service.
-                println!(
-                    "service: {} at {}:{}",
-                    if reachable {
-                        "reachable"
-                    } else {
-                        "not reachable"
-                    },
-                    canonical_display_host(&config.api_host),
-                    config.api_port
-                );
+                println!("service: {} at {}:{}", state, host, config.api_port);
                 println!(
                     "{}",
                     memnest::watch::status_message(&config.data_dir, chrono::Utc::now())
@@ -411,21 +414,29 @@ fn canonical_display_host(host: &str) -> String {
     }
 }
 
-fn service_reachable(host: &str, port: u16) -> bool {
-    let probe_host = if matches!(host, "0.0.0.0" | "::") {
-        "localhost"
-    } else {
-        host
+/// Asks the service itself. An open port alone may belong to another program.
+async fn service_state(base: &str) -> &'static str {
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(2))
+        .build();
+    let Ok(client) = client else {
+        return "not checked";
     };
-    (probe_host, port)
-        .to_socket_addrs()
-        .ok()
-        .into_iter()
-        .flatten()
-        .any(|address| {
-            std::net::TcpStream::connect_timeout(&address, std::time::Duration::from_millis(400))
-                .is_ok()
-        })
+    let response = match client.get(format!("{base}/health")).send().await {
+        Ok(response) => response,
+        Err(error) if error.is_connect() => return "not reachable",
+        Err(_) => return "WARNING: something answers, but not memnest,",
+    };
+    // With a token or a policy, /health may answer 401. That is memnest too.
+    if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+        return "reachable";
+    }
+    match response.json::<serde_json::Value>().await {
+        Ok(health) if health.get("embed_model").is_some() => "reachable",
+        _ => "WARNING: another program uses the port",
+    }
 }
 
 fn bind_is_safe(host: &str, token: Option<String>) -> bool {

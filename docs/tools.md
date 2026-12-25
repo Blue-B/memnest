@@ -35,7 +35,8 @@ memory_search query="staging port" cwd="/work/shop"
 MCP clients have to give `cwd` or `project`. The pi extension fills in the current folder.
 
 ```text
-[1] project=shop-api score=0.2531 id=manual_5ea65b71... doc_len=96
+[1] 2026-12-11 project=shop-api score=0.2531 id=manual_5ea65b71...
+    doc_len=96 returned_chars=96
     Deploy from the release branch only, never on Fridays.
 ```
 

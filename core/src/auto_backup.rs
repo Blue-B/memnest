@@ -141,9 +141,12 @@ fn run(source: &Path, today: NaiveDate) -> Result<()> {
             // A lost store restarts empty, and its backup is valid too.
             if packed_size(latest) < packed_size(old) / 2 {
                 tracing::warn!(
-                    "keeping {}: the newest backup is less than half its size",
+                    "keeping {} until you delete it: the newest backup is less than half its size",
                     old.display()
                 );
+                // Without the marker it is no longer a daily copy, so the new store
+                // does not replace it later, once it has grown past half.
+                fs::remove_file(old.join(AUTO_MARKER))?;
                 continue;
             }
             fs::remove_dir_all(old)?;
@@ -180,7 +183,18 @@ pub fn status(source: &Path) -> String {
             Some(path) => format!("latest: {}", path.display()),
             None => format!("no completed backup in {}", root.display()),
         };
-        Ok(format!("{state}{latest}"))
+        // Set aside by `run` when a much smaller store took over.
+        let kept: String = fs::read_dir(&root)?
+            .filter_map(|entry| Some(entry.ok()?.path()))
+            .filter(|path| path.join(PACKED_DB).is_file() && !completed.contains(path))
+            .map(|path| {
+                format!(
+                    "\n  kept from a larger store: {} (delete it once nothing is missing)",
+                    path.display()
+                )
+            })
+            .collect();
+        Ok(format!("{state}{latest}{kept}"))
     };
     let message = report().unwrap_or_else(|e| format!("WARNING {e:#}; see service logs"));
     format!(
@@ -256,7 +270,7 @@ mod tests {
             .collect();
         let db = rusqlite::Connection::open(source.join("memory.db"))?;
         db.execute("CREATE TABLE filler (text TEXT)", [])?;
-        db.execute("INSERT INTO filler VALUES (?1)", [noise])?;
+        db.execute("INSERT INTO filler VALUES (?1)", [&noise])?;
         drop(db);
         let today = Utc::now().date_naive();
         let daily = |days| {
@@ -275,6 +289,14 @@ mod tests {
         let restored = temp.path().join("restored");
         crate::restore_data_dir(&daily(3), &restored, false)?;
         assert_eq!(read_test_marker(&restored), "good");
+        // The new store grows past half the size. The old backup still stays.
+        let db = rusqlite::Connection::open(source.join("memory.db"))?;
+        db.execute("CREATE TABLE filler (text TEXT)", [])?;
+        db.execute("INSERT INTO filler VALUES (?1)", [noise])?;
+        drop(db);
+        run(&source, today + Days::new(1))?;
+        assert!(daily(3).exists() && !daily(0).exists());
+        assert!(status(&source).contains(&daily(3).display().to_string()));
         Ok(())
     }
 
