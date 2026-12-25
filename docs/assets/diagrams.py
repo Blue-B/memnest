@@ -50,6 +50,9 @@ class Canvas:
         if label:
             self.text(at[0], at[1], label, 12.5, "sub", anchor)
 
+    def line(self, path):
+        self.parts.append(f'<path d="{path}" fill="none" stroke="{self.c["line"]}" stroke-width="1.5"/>')
+
     def svg(self):
         w, h = self.size
         return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}" role="img"'
@@ -59,39 +62,43 @@ class Canvas:
 
 
 def architecture(theme, t):
-    d = Canvas(960, 560, theme, t("memnest architecture", "memnest 전체 구조"))
-    # Agents
-    d.box(16, 24, 220, 72, "Claude Code, Codex", t("MCP and prompt hook", "MCP, 프롬프트 훅"))
-    d.box(16, 112, 220, 72, "pi", t("extension over HTTP", "확장 프로그램(HTTP)"))
-    d.box(16, 200, 220, 72, t("Cursor, other clients", "Cursor, 그 밖의 도구"), "MCP")
-    d.box(16, 288, 220, 72, t("ChatGPT, Claude, Grok", "ChatGPT, Claude, Grok"), t("web, through a read-only gateway", "웹, 읽기 전용 게이트웨이"))
-    # Capture
-    d.box(16, 440, 220, 80, t("Session files", "세션 파일"), t("JSONL written by Claude", "Claude Code, Codex, pi가"), t("Code, Codex and pi", "남기는 JSONL"))
-    d.box(336, 440, 284, 80, "memnest watch", t("checks every 5 seconds,", "5초마다 확인하고"), t("sends new messages", "새 메시지를 보냄"), mono=True)
-    d.arrow("M236 480H330")
-    # Server
-    d.group(320, 24, 316, 350, t("memnest server", "memnest 서버"), sub="Rust, axum, 127.0.0.1:3111")
-    d.box(336, 84, 284, 58, t("Access check", "접근 확인"), t("origin, token, project grants", "출처, 토큰, 프로젝트 권한"))
-    d.box(336, 156, 136, 50, "HTTP API", "JSON")
-    d.box(484, 156, 136, 50, "MCP", "POST /mcp")
-    d.box(336, 220, 284, 62, t("Operations", "처리"), t("save, search, task cards, vault", "저장, 검색, 작업 카드, 금고"), kind="accent")
-    d.box(336, 296, 136, 62, t("Embedder", "임베딩"), "e5-base, ONNX")
-    d.box(484, 296, 136, 62, t("Ranking", "순위 계산"), "kNN, BM25, RRF")
-    for y in (60, 148, 236, 324):
-        d.arrow(f"M236 {y}H314")
-    d.arrow("M478 440V380", t("new messages", "새 메시지"), (488, 414), "start")
+    d = Canvas(960, 676, theme, t("memnest architecture", "memnest 전체 구조"))
+    # Agents, joined by one bracket
+    d.box(16, 96, 206, 68, "Claude Code, Codex", t("MCP and prompt hook", "MCP, 프롬프트 훅"))
+    d.box(16, 178, 206, 68, "pi", t("extension", "확장 프로그램"))
+    d.box(16, 260, 206, 68, t("Cursor, other clients", "Cursor, 그 밖의 도구"), "MCP")
+    d.box(16, 342, 206, 68, "ChatGPT, Claude, Grok", t("web, read-only gateway", "웹, 읽기 전용 게이트웨이"))
+    for y in (130, 212, 294, 376):
+        d.line(f"M222 {y}H262")
+    d.line("M262 106V376")
+    # Server: each row uses the data on the same row
+    d.group(312, 16, 330, 484, t("memnest server", "memnest 서버"), sub="Rust, axum, 127.0.0.1:3111")
+    d.box(332, 76, 290, 60, t("HTTP API and MCP", "HTTP API와 MCP"), t("every request passes the access check", "모든 요청은 접근 확인을 거침"))
+    d.arrow("M262 106H326", t("requests", "요청"), (283, 96))
+    d.box(332, 156, 290, 62, t("Save", "저장"), t("conversations, memories, task cards", "대화, 기억, 작업 카드"), kind="accent")
+    d.box(332, 238, 290, 104, t("Search", "검색"), t("BM25 finds words, kNN finds meaning,", "BM25는 단어로, kNN은 의미로 찾고"), t("RRF merges both lists", "RRF가 두 결과를 합침"), kind="accent")
+    d.box(332, 362, 290, 54, t("Embedding", "임베딩"), t("used by save and search", "저장과 검색에서 글을 벡터로 바꿈"))
+    d.box(332, 430, 290, 54, t("Vault", "금고"), t("own token, AES-256-GCM", "별도 토큰, AES-256-GCM"), kind="lock")
     # Data
-    d.group(720, 24, 224, 390, "~/.memnest", mono=True)
-    d.box(736, 62, 192, 88, "memory.db", t("SQLite: conversations,", "SQLite: 대화, 기억,"), t("memories, cards, vault", "작업 카드, 금고"), kind="accent", mono=True)
-    d.box(736, 164, 192, 62, "text_index", t("Tantivy, BM25", "Tantivy, BM25"), mono=True)
-    d.box(736, 240, 192, 62, "vectors", t("768 dimensions, cosine", "768차원, 코사인"), mono=True)
-    d.box(736, 316, 192, 78, "models", "multilingual-e5-base", t("runs on the CPU", "CPU에서 실행"), mono=True)
-    d.arrow("M636 106H730")
-    d.arrow("M636 195H730")
-    d.arrow("M636 271H730")
-    d.arrow("M730 350H642", dashed=True)
-    d.box(720, 440, 224, 80, "~/.memnest.backups", t("one compressed copy a day", "하루 한 번 압축 백업"), mono=True)
-    d.arrow("M832 414V434")
+    d.group(724, 16, 220, 484, "~/.memnest", mono=True, sub=t("all data on your disk", "모든 데이터는 내 디스크에"))
+    d.box(740, 156, 188, 62, "memory.db", t("SQLite, every record", "SQLite, 모든 기록"), kind="accent", mono=True)
+    d.box(740, 238, 188, 48, "text_index", t("words", "단어"), mono=True)
+    d.box(740, 294, 188, 48, "vectors", t("meaning", "의미"), mono=True)
+    d.box(740, 362, 188, 54, "models", "multilingual-e5-base", mono=True)
+    d.box(740, 430, 188, 54, "secrets", t("table in memory.db, encrypted", "memory.db 안, 값은 암호화"), kind="lock", mono=True)
+    d.arrow("M622 187H734", t("write", "쓰기"), (681, 178))
+    d.arrow("M834 218V232")
+    d.arrow("M740 262H628", t("read", "읽기"), (681, 253))
+    d.arrow("M740 318H628")
+    d.arrow("M740 389H628", t("load", "불러오기"), (681, 380))
+    d.arrow("M622 457H734", t("write, read", "쓰기, 읽기"), (681, 448))
+    # Capture
+    d.box(16, 572, 206, 84, t("Session files", "세션 파일"), t("written by Claude Code,", "Claude Code, Codex, pi가"), t("Codex and pi", "남기는 파일"))
+    d.box(312, 572, 330, 84, "memnest watch", t("looks for new lines every 5 seconds,", "5초마다 새로 추가된 줄을 찾아"), t("sends messages to the server", "메시지를 서버로 보냄"), mono=True)
+    d.arrow("M222 614H306")
+    d.arrow("M477 572V506", t("new messages", "새 메시지"), (487, 542), "start")
+    d.box(724, 572, 220, 84, "~/.memnest.backups", t("one compressed copy a day", "하루 한 번 압축 백업"), mono=True)
+    d.arrow("M834 500V566")
     return d
 
 

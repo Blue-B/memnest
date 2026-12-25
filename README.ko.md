@@ -16,6 +16,8 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/Blue-B/memnest" alt="라이선스: MIT"></a>
 </p>
 
+<p align="center"><a href="#설치">설치</a> | <a href="#다른-도구와-비교">다른 도구와 비교</a> | <a href="#동작-방식">동작 방식</a> | <a href="docs/README.ko.md">문서</a></p>
+
 <p align="center"><a href="README.md">English</a> | <b>한국어</b></p>
 
 memnest는 Claude Code, Codex, pi와 나눈 대화를 내 컴퓨터에 저장하고, 어느 에이전트에서든 찾아볼 수 있게 합니다. 왜 그렇게 정했는지 물으면 몇 주 전 다른 도구에서 나눈 대화라도 그 내용을 찾아 답합니다.
@@ -26,7 +28,10 @@ memnest는 Claude Code, Codex, pi와 나눈 대화를 내 컴퓨터에 저장하
   <sub>실제 화면입니다. 2주 전 pi에서 내린 결정을 Claude Code가 설명합니다.</sub>
 </p>
 
-Rust 실행 파일 하나와 SQLite 파일로 돌아갑니다. 계정이나 API 키가 필요 없고, 대화를 요약하거나 고쳐 쓰지 않습니다.
+- 대화를 쓰인 그대로 저장하고, 비밀번호와 키만 가립니다. 모델로 먼저 요약하지 않으니 저장하는 데 돈이 들지 않고, 몇 달 뒤에도 원래 한 말을 볼 수 있습니다.
+- 설치하면 바로 단어와 의미로 함께 찾습니다. 한국어, 영어를 비롯한 여러 언어를 지원합니다.
+- Claude Code, Codex, pi가 저장소 하나를 같이 씁니다. 한쪽에서 정한 일을 다른 쪽에서 찾을 수 있습니다.
+- 내 컴퓨터에 있는 Rust 실행 파일 하나와 SQLite 파일 하나로 돌아갑니다. 계정, API 키, Docker가 필요 없습니다.
 
 ## 설치
 
@@ -88,6 +93,26 @@ memnest search --all 결제 재시도  # 모든 폴더
 | pi | 예 | 예 | 예 |
 | Cursor 등 MCP 클라이언트 | 아니요 | 예 | 요청할 때 |
 | 웹의 ChatGPT, Claude, Grok | 아니요 | 읽기 전용, [게이트웨이](docs/web-connectors.ko.md) 필요 | 아니요 |
+
+## 다른 도구와 비교
+
+많은 메모리 도구는 모델에게 대화를 읽히고, 모델이 쓴 메모를 저장합니다. memnest는 대화 자체를 저장합니다.
+
+| | 저장하는 것 | 저장할 때 모델 호출 | 기본 검색 |
+| --- | --- | :---: | --- |
+| **memnest** | 대화 원문 | 없음 | 단어와 의미, 여러 언어 |
+| [claude-mem](https://github.com/thedotmack/claude-mem) | 모델이 쓴 메모와 요약, 내 프롬프트 | 있음 | 단어와 의미, 여러 언어 |
+| [Mem0](https://github.com/mem0ai/mem0) | 모델이 뽑은 사실 | 있음 | 의미. 단어는 추가 설치 |
+| [Hindsight](https://github.com/hindsightai/hindsight) | 모델이 뽑은 사실 | 있음 | 단어, 의미, 그래프, 시간 |
+| [MemPalace](https://github.com/MemPalace/mempalace) | 대화 원문 | 없음 | 의미. 기본은 영어 모델 |
+| [Atuin Threads](https://docs.atuin.sh/latest/ai/threads/) | 대화와 도구 호출 원문 | 없음 | 단어 |
+| [deja-vu](https://github.com/vshulcz/deja-vu) | 세션 파일의 색인 | 없음 | 단어 |
+
+<sub>2026년 12월 25일에 각 프로젝트의 공식 문서에서 확인했습니다. 대부분 설정으로 바꿀 수 있습니다.</sub>
+
+며칠씩 걸리는 일을 이어 가는 [작업 카드](docs/task-cards.ko.md)와 비밀번호를 넣는 암호화 금고도 있습니다.
+
+다른 도구가 더 맞는 경우도 있습니다. claude-mem과 Hindsight는 새 세션마다 지난 내용을 알아서 넣어 주지만, memnest는 작업 카드만 그렇게 합니다. Atuin은 도구 출력까지 저장하고 컴퓨터끼리 동기화합니다. deja-vu는 에이전트 55종의 세션을 읽습니다. memnest에는 웹 화면과 클라우드 동기화가 없습니다.
 
 ## 동작 방식
 

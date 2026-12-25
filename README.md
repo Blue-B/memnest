@@ -16,6 +16,8 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/Blue-B/memnest" alt="License: MIT"></a>
 </p>
 
+<p align="center"><a href="#install">Install</a> | <a href="#how-it-compares">How it compares</a> | <a href="#how-it-works">How it works</a> | <a href="docs/README.md">Documentation</a></p>
+
 <p align="center"><b>English</b> | <a href="README.ko.md">한국어</a></p>
 
 memnest records your Claude Code, Codex and pi conversations on your own machine and lets any of those agents search them. Ask why something was decided, and the agent answers from the discussion itself, even if it took place in another tool weeks ago.
@@ -26,7 +28,10 @@ memnest records your Claude Code, Codex and pi conversations on your own machine
   <sub>A real session. Claude Code explains a decision that was made in pi two weeks earlier.</sub>
 </p>
 
-It runs as a single Rust binary next to a SQLite file. You need no account or API key, and your history is never summarized or rewritten.
+- Conversations are stored as they were written, with passwords and keys masked. No model summarizes them first, so saving costs nothing and the original wording is still there months later.
+- Search uses both words and meaning from the first start, in Korean, English and other languages.
+- Claude Code, Codex and pi share one store, so what you decided in one can be looked up in another.
+- It is one Rust binary and one SQLite file on your computer. You need no account, API key or Docker.
 
 ## Install
 
@@ -88,6 +93,26 @@ memnest search --all webhook retry  # every folder
 | pi | yes | yes | yes |
 | Cursor and other MCP clients | no | yes | when asked |
 | ChatGPT, Claude and Grok on the web | no | read-only, through a [gateway](docs/web-connectors.md) | no |
+
+## How it compares
+
+Many memory tools let a model read your conversations and keep the notes it writes. memnest keeps the conversations.
+
+| | What it keeps | Model calls to save | Search by default |
+| --- | --- | :---: | --- |
+| **memnest** | conversations as written | none | words and meaning, multilingual |
+| [claude-mem](https://github.com/thedotmack/claude-mem) | notes and summaries by a model, your prompts | yes | words and meaning, multilingual |
+| [Mem0](https://github.com/mem0ai/mem0) | facts extracted by a model | yes | meaning, words with an add-on |
+| [Hindsight](https://github.com/hindsightai/hindsight) | facts extracted by a model | yes | words, meaning, graph and time |
+| [MemPalace](https://github.com/MemPalace/mempalace) | conversations as written | none | meaning, with an English model |
+| [Atuin Threads](https://docs.atuin.sh/latest/ai/threads/) | conversations and tool calls as written | none | words |
+| [deja-vu](https://github.com/vshulcz/deja-vu) | an index of your session files | none | words |
+
+<sub>From each project's own documentation, 25 December 2026. Most of them can be configured differently.</sub>
+
+memnest also has [task cards](docs/task-cards.md) for work that spans several days, and an encrypted vault for passwords.
+
+Another tool may suit you better in some cases. claude-mem and Hindsight add past context to every new session on their own, while memnest does that only for task cards. Atuin keeps tool output and syncs between computers. deja-vu reads the sessions of 55 agents. memnest has no web viewer and no cloud sync.
 
 ## How it works
 
