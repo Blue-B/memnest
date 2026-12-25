@@ -50,7 +50,7 @@ pi에는 확장을 설치합니다.
 pi install npm:pi-memnest@0.8.0
 ```
 
-처음 검색할 때 약 1.1GB인 임베딩 모델을 내려받습니다. 필요 환경, 수동 설치, 업그레이드는 [운영 문서](docs/operations.ko.md)에 있습니다.
+처음 검색할 때 약 1.1GB인 임베딩 모델을 내려받습니다. 필요한 환경, 업그레이드, 다른 설치 방법은 [설치 문서](docs/install.ko.md)에 있습니다.
 
 ## 사용법
 
@@ -94,11 +94,13 @@ memnest search --all 결제 재시도  # 모든 폴더
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture.ko-dark.svg">
-    <img src="docs/assets/architecture.ko-light.svg" alt="에이전트의 세션 파일을 memnest watch가 읽고, 에이전트는 memnest 서버의 기억 도구를 부르며, 서버가 모두 ~/.memnest에 저장하는 구조" width="820">
+    <img src="docs/assets/architecture.ko-light.svg" alt="에이전트는 MCP나 HTTP로 memnest 서버에 접속하고, memnest watch가 새 메시지를 보내며, 모두 ~/.memnest에 저장된다" width="960">
   </picture>
 </p>
 
-`memnest watch`는 에이전트가 남기는 세션 파일을 따라가며 화면에 보이는 메시지만 저장합니다. 추론 과정과 도구 출력은 저장하지 않습니다. 메시지는 쓰인 그대로 두고 키워드와 의미로 각각 색인하므로, 정확한 포트 번호도 다르게 표현한 문장도 찾을 수 있습니다. [아키텍처](docs/architecture.ko.md)
+`memnest watch`는 에이전트가 남기는 세션 파일을 따라가며 화면에 보이는 메시지만 저장합니다. 추론 과정과 도구 출력은 저장하지 않습니다. 메시지는 쓰인 그대로 두고 키워드와 의미로 각각 색인하므로, 정확한 포트 번호도 다르게 표현한 문장도 찾을 수 있습니다.
+
+전체 구조는 [아키텍처](docs/architecture.ko.md)에 있습니다. [검색](docs/search.ko.md)에서는 임베딩, kNN, BM25를, [서버](docs/server.ko.md)에서는 통신 방식과 접근 제어를, [저장소](docs/storage.ko.md)에서는 무엇이 어디에 저장되고 금고를 어떻게 암호화하는지 설명합니다.
 
 LongMemEval-S에서 답이 든 대화가 처음 다섯 결과 안에 나온 비율은 98%였습니다(0.6.0 버전). 측정 방법과 한계는 [벤치마크](docs/benchmarks.ko.md)에 있습니다.
 
@@ -108,15 +110,14 @@ LongMemEval-S에서 답이 든 대화가 처음 다섯 결과 안에 나온 비�
 
 ## 문서
 
-- [운영](docs/operations.ko.md): 설치, 업그레이드, 백업, 설정
+- [설치](docs/install.ko.md)와 [설정](docs/configuration.ko.md)
 - [작업 카드](docs/task-cards.ko.md)
 - [지난 대화 가져오기](docs/history-import.ko.md)
-- [웹 연결](docs/web-connectors.ko.md): ChatGPT, Claude, Grok
-- [팀 권한](docs/team-access.ko.md)
+- [백업, 정리, 문제 해결](docs/operations.ko.md)
+- [기억 도구](docs/tools.ko.md): 에이전트와 스크립트용
 - [아키텍처](docs/architecture.ko.md)
-- [변경 이력](core/CHANGELOG.ko.md)
 
-[전체 문서](docs/README.ko.md)
+웹 연결, 팀 권한, 변경 이력까지 모두 보려면 [전체 문서](docs/README.ko.md)로 가세요.
 
 ## 기여
 

@@ -56,6 +56,24 @@ MEMNEST_URL=http://127.0.0.1:3150 MEMNEST_DB=/tmp/memnest-dev/memory.db npm run 
 
 `pi-extension` 스모크 테스트는 `http://127.0.0.1:3111`에도 접속하지만, 응답이 없으면 실제 연결 구간을 건너뛰고, 호출도 읽기 경로뿐입니다. 기억을 만들지 않습니다.
 
+### 기능별 검사
+
+모두 임시 서버를 띄웠다가 지웁니다. 디버그 빌드(`cd core && cargo build`)와 코어 테스트가 내려받은 임베딩 모델이 필요합니다.
+
+| 스크립트 | 확인하는 것 |
+| --- | --- |
+| `scripts/test-history-import.py` | 지난 대화 가져오기 |
+| `scripts/test-bounded-retrieval.py` | 긴 기록 나눠 읽기 |
+| `scripts/test-approach-outcomes.py`, `scripts/test-code-evidence.py` | 시도한 방법과 파일 기록 |
+| `scripts/test-access-policy.py` | 팀 권한, 감사 기록, 보관 기간 |
+| `scripts/test-memory-lifecycle.py`, `scripts/test-lifecycle-safety.py` | 휴지통, 복원, 영구 삭제 |
+| `scripts/test-status-diagnostic.py` | `memnest status --diagnose` |
+| `scripts/test-mcp-readonly-gateway.mjs` | 읽기 전용 게이트웨이 |
+
+`scripts/verify-contract.sh <주소> <실행 파일> <데이터 폴더>`는 실행 중인 서버가 문서와 같은지 비교합니다. 임시로 띄운 서버에만 쓰세요.
+
+`docs/assets`의 구조도는 `python3 docs/assets/diagrams.py`로 그립니다.
+
 ## 지속적 통합(CI)
 
 워크플로는 `.github/workflows/`에 있고 경로로 걸러지므로, `core/` 아래 변경은 pi-extension 작업을 돌리지 않습니다.

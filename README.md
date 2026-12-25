@@ -50,7 +50,7 @@ For pi, add the extension:
 pi install npm:pi-memnest@0.8.0
 ```
 
-The first search downloads an embedding model of about 1.1 GB. See [operations](docs/operations.md) for requirements, manual setup and upgrades.
+The first search downloads an embedding model of about 1.1 GB. See [installation](docs/install.md) for requirements, upgrades and other setups.
 
 ## Use it
 
@@ -94,11 +94,13 @@ memnest search --all webhook retry  # every folder
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.svg">
-    <img src="docs/assets/architecture-light.svg" alt="Agents write session files that memnest watch follows; agents also call memory tools on the memnest server, which stores everything in ~/.memnest" width="820">
+    <img src="docs/assets/architecture-light.svg" alt="Agents reach the memnest server over MCP or HTTP, memnest watch sends it new messages, and everything is stored in ~/.memnest" width="960">
   </picture>
 </p>
 
-`memnest watch` follows the session files your agents already write and stores the visible messages, without reasoning or tool output. Each message is kept as it was written and indexed twice, by keyword and by meaning, so a search can find an exact port number as well as a paraphrase. [Architecture](docs/architecture.md)
+`memnest watch` follows the session files your agents already write and stores the visible messages, without reasoning or tool output. Each message is kept as it was written and indexed twice, by keyword and by meaning, so a search can find an exact port number as well as a paraphrase.
+
+The [architecture](docs/architecture.md) page is the overview. [Search](docs/search.md) explains embeddings, kNN and BM25, [server](docs/server.md) covers protocols and access, and [storage](docs/storage.md) shows where everything is kept and how the vault is encrypted.
 
 On LongMemEval-S, the conversation holding the answer was among the first five results for 98% of the questions (version 0.6.0). The [benchmarks](docs/benchmarks.md) page has the method and its limits.
 
@@ -108,15 +110,14 @@ Your data stays in `~/.memnest`, and the server listens on `127.0.0.1` unless yo
 
 ## Documentation
 
-- [Operations](docs/operations.md): install, upgrade, back up, configure
+- [Installation](docs/install.md) and [configuration](docs/configuration.md)
 - [Task cards](docs/task-cards.md)
 - [Importing past conversations](docs/history-import.md)
-- [Web connectors](docs/web-connectors.md) for ChatGPT, Claude and Grok
-- [Team access](docs/team-access.md)
+- [Backup, clean-up and troubleshooting](docs/operations.md)
+- [Memory tools](docs/tools.md) for agents and scripts
 - [Architecture](docs/architecture.md)
-- [Changelog](core/CHANGELOG.md)
 
-[All documents](docs/README.md)
+[All documents](docs/README.md), including web connectors, team access and the changelog
 
 ## Contributing
 

@@ -11,7 +11,7 @@
 3. 로컬 검증기가 돌아온 기억 ID와 전체 텍스트가 같은지 확인합니다.
 4. 스크립트는 Codex가 쓰는 JSONL 형식의 합성 대화 기록을 `memnest watch`에 넣고 검색되는지도 확인합니다. Codex가 이 자료를 만들었다고 주장하지 않고, 실제 파서만 확인합니다.
 
-모두 [지원하는 Memnest 클라이언트 연결 방식](../../adapters/README.ko.md#지원하는-연결-방식)입니다. 서로 독립된 통신 클라이언트 사이의 저장 지속성과, 배포되는 대화 기록 파서 하나를 시험합니다. Claude Code, Codex, pi, LLM을 실행하지 않으며, 자율 에이전트가 기억을 저장하거나, 떠올리거나, 믿거나, 적용하기로 스스로 정하는지는 시험하지 않습니다.
+모두 [지원하는 Memnest 클라이언트 연결 방식](../../adapters/README.ko.md)입니다. 서로 독립된 통신 클라이언트 사이의 저장 지속성과, 배포되는 대화 기록 파서 하나를 시험합니다. Claude Code, Codex, pi, LLM을 실행하지 않으며, 자율 에이전트가 기억을 저장하거나, 떠올리거나, 믿거나, 적용하기로 스스로 정하는지는 시험하지 않습니다.
 
 별도의 [실제 클라이언트 시도](client-validation.ko.md)에서는 pi 검색 경로가 통과했습니다. Claude Code와 Codex는 도구를 쓰기 전에 계정 접근과 사용량 오류로 멈춰서, 그 시도는 에이전트 간 데모로 내세우지 않습니다.
 
@@ -35,7 +35,7 @@ memnest --data-dir "$DATA_DIR" --port 3111
 # 끝나면 서비스를 멈추고 "$DATA_DIR"을 지웁니다.
 ```
 
-첫 저장이나 검색 때 로컬 임베딩 모델을 내려받을 수 있습니다. 이 처음 준비 시간은 터미널 녹화의 편집된 시간에 포함되지 않았고, 요청 제한 시간 5분보다 길 수 있습니다. `--warmup-embedding`은 [운영 문서](../operations.ko.md#cli-참고)를 보세요.
+첫 저장이나 검색 때 로컬 임베딩 모델을 내려받을 수 있습니다. 이 처음 준비 시간은 터미널 녹화의 편집된 시간에 포함되지 않았고, 요청 제한 시간 5분보다 길 수 있습니다. `--warmup-embedding`은 [운영 문서](../configuration.ko.md#명령)를 보세요.
 
 ## 만들어지는 증거
 
@@ -75,7 +75,7 @@ asciinema play docs/demo-evidence/demo.cast
 
 ## 에이전트로 해 보기
 
-[연결 안내](../../adapters/README.ko.md#mcp-클라이언트)대로 두 에이전트 호스트를 같은 HTTP 서비스에 연결합니다. 아래 프롬프트는 성공 조건을 분명히 합니다.
+[연결 안내](../../adapters/README.ko.md#mcp)대로 두 에이전트 호스트를 같은 HTTP 서비스에 연결합니다. 아래 프롬프트는 성공 조건을 분명히 합니다.
 
 클라이언트 A에서:
 
@@ -99,4 +99,4 @@ Report the matching record ID and quote the stored text. Do not answer from gene
 
 ## 예시 지우기
 
-데모를 여러 번 저장하며 받은 모든 기억 ID로 `memory_delete`를 호출합니다. 삭제는 휴지통으로 옮기는 방식이고, 보관 기간은 [운영 문서](../operations.ko.md#보존과-복구)에 있습니다.
+데모를 여러 번 저장하며 받은 모든 기억 ID로 `memory_delete`를 호출합니다. 삭제는 휴지통으로 옮기는 방식이고, 보관 기간은 [운영 문서](../operations.ko.md#기록을-보관하는-기간)에 있습니다.

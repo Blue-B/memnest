@@ -2,7 +2,7 @@
 
 Scope: why questions are missed in `results/2026-11-10-v0.5.1-locomo.json` (full LoCoMo, 1,982 questions with
 evidence) and `results/2026-11-10-v0.5.1-longmemeval-sample100.json` (100-question sample), and what small
-changes to memnest's search would help. The headline tables are in [docs/benchmarks.md](../../docs/benchmarks.md).
+changes to memnest's search would help. The headline tables are in [the benchmark log](../../docs/notes/benchmarks-log.md).
 **No product code was changed for sections 1-7.** Every number in them was produced by scripts in this directory
 (`analyze_misses.py`, `sample_misses.py`, `variants.py`, `variant_tables.py`, `probe_query_syntax.py`) on binary 0.5.1.
 Section 8 (2026-11-11) is the ranking ablation and the change that followed from it.
@@ -185,7 +185,7 @@ python3 benchmarks/retrieval/probe_query_syntax.py --binary ~/.local/bin/memnest
 ## 8. Ranking ablation and the change that was implemented (2026-11-11)
 
 Sections 1-7 describe 0.5.1 and were written before any ranking code changed. This section measures the ranking itself.
-The change is commits `42e7a66` and `1f20127`; the headline tables are in [docs/benchmarks.md](../../docs/benchmarks.md).
+The change is commits `42e7a66` and `1f20127`; the headline tables are in [the benchmark log](../../docs/notes/benchmarks-log.md).
 
 ### 8.1 Method
 
@@ -193,7 +193,7 @@ The change is commits `42e7a66` and `1f20127`; the headline tables are in [docs/
   directories that stay on disk (`run.py --data-dir`), and every variant asked the same questions against copies of them
   (`--kept-only`). One variant takes about a minute for LoCoMo and seconds for LongMemEval instead of hours.
 * **Tuning data and held-out data.** Everything in 8.2-8.5 uses the tuning data only: LoCoMo conversations 0-4 (760 scored
-  category 1-4 questions) and the LongMemEval-S sample of docs/benchmarks.md (seed 1110, 100 questions). LoCoMo conversations
+  category 1-4 questions) and the LongMemEval-S sample of the benchmark log (seed 1110, 100 questions). LoCoMo conversations
   5-9 and a second LongMemEval-S sample (seed 1111, 100 questions, none of them in the first sample) were not looked at
   until the change was committed (8.7 says exactly what was run on them and when).
 * **Ablation build.** The develop commit `8c41b79` plus a patch that reads the ranking constants from a file in the scratch

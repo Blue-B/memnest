@@ -1,67 +1,68 @@
-# Team access, audit, and retention
+# Team access
+
+<!-- markdownlint-disable MD013 -->
 
 [English](team-access.md) | [한국어](team-access.ko.md)
 
-These are optional single-host team controls, not an SSO service, a multi-region platform, or a compliance certification. A trusted machine owner can read the data files. Use a TLS reverse proxy with rate limiting for remote access; do not expose the service port to the internet.
+Several people or agents can share one server, each with their own token and their own projects. Skip this page if you use memnest alone.
 
-## Named principals
+## Set it up
 
-Set `MEMNEST_ACCESS_POLICY` to an operator-controlled JSON file. It declares named principals, SHA-256 digests of high-entropy bearer tokens, exact read/write project grants, and optional project retention days. The server validates the complete policy before opening its listener. At least one administrator is required. Write grants must also be read grants; no wildcard grants are interpreted.
+1. Create a policy with a first administrator and a first member:
 
-Create a private starter policy without printing credentials:
+   ```bash
+   python3 scripts/create-access-policy.py --out ~/memnest-policy \
+     --read shop --write shop
+   ```
 
-```sh
-python3 scripts/create-access-policy.py --out /private/new-policy \
-  --read company-project --write company-project
+   The new folder contains `policy.json`, which holds token hashes only, and `admin.env` and `client.env` with the tokens. The tokens are not printed.
+2. Start the server with `MEMNEST_ACCESS_POLICY=~/memnest-policy/policy.json`.
+3. Give each member their token. Clients send it as `MEMNEST_TOKEN`.
+
+Restart the server after changing the policy. The server speaks plain HTTP, so put a reverse proxy with TLS in front of it before anyone connects from another machine.
+
+## The policy file
+
+```json
+{
+  "principals": [
+    { "id": "admin", "token_sha256": "…", "admin": true },
+    { "id": "mina", "token_sha256": "…",
+      "read_projects": ["shop", "playbook"], "write_projects": ["shop"] }
+  ],
+  "retention_days": { "shop": 90 }
+}
 ```
 
-The new directory must not already exist. `policy.json` contains digests, not bearer values. `admin.env` and `client.env` contain generated credentials and are mode 0600; keep them private, transfer them through your approved credential channel, and never commit them. They are not automatically installed or sourced. Review the policy, load the corresponding environment into the service/client, and restart the service to apply a change or revoke a token.
+| Field | Meaning |
+| --- | --- |
+| `id` | Name used in the audit log |
+| `token_sha256` | SHA-256 hash of the member's token |
+| `admin` | May use the vault, the statistics and the audit log |
+| `read_projects`, `write_projects` | Exact project names. Writing also needs read access. |
+| `retention_days` | Delete records of a project after this many days, 1 to 3,650 |
 
-`MEMNEST_TOKEN` still supplies a client's bearer header. When policy mode is enabled, only policy-listed tokens authenticate; the legacy global token is not a bypass. Without a policy, the original trusted-local-owner mode remains available.
+## What members can see
 
-On Unix, policy mode requires the data directory itself to be owner-only (mode 0700). Once the store has opened in policy mode, a persisted marker prevents this version from reopening it merely by removing `MEMNEST_ACCESS_POLICY`. Do not open a protected store with an older binary that does not understand the marker. Rollback requires restoring the reviewed earlier binary/configuration and matching backup, not ignoring this protection.
+A folder's own collection is named `ws_<folder>_<hash>`. An administrator can look up the exact names with `GET /stats` and list them in the policy.
 
-## Scope enforcement
+Permissions apply to every operation, over HTTP and MCP alike. `project="all"` searches only the projects a member may read. Asking for the ID of a record in another project gives "not found".
 
-Grants apply to storage, search, raw ID lookup, updates, project moves, deletion, restoration, and permanent logical deletion. Both HTTP and MCP use the same checks. `project=all` searches only the principal's read grants. Workspace-derived searches cannot import an ungranted `playbook` or legacy alias into the result.
+## Audit log
 
-IDs do not grant access. Reading an inaccessible ID returns a generic not-found response. A multi-ID permission failure is checked before any member of the batch is changed. This does not claim rollback of every possible later storage failure.
+`GET /audit` shows administrators the latest 200 events: who did what, when, and whether it was allowed. Search text, memory contents and tokens are not logged. If an event cannot be written, the request is refused.
 
-New hidden records retain a server-written authorization scope. Restoring a deleted superseded record keeps it superseded rather than making stale information active. Legacy hidden rows without a trustworthy scope are administrator-only; do not infer their ownership from a basename or caller-supplied metadata.
+## Retention
 
-The global secret vault, global statistics, and audit view are administrator-only. Local stdio/library callers retain the trusted-filesystem-owner contract, not network-principal isolation. Run untrusted agents outside the service owner's OS account; an API token cannot restrict someone who can already read the database.
+`retention_days` counts from the day a record was saved and also applies to pinned and important records. Expired records go to the trash first and are removed 30 days later. `MEMNEST_TRASH_RETENTION_DAYS` changes the 30 days, and an administrator can run the clean-up at once with `POST /retention`.
 
-## Audit
+## Restricting models in pi
 
-`GET /audit` is an administrator view of the newest 200 events. The full ledger is the `access_events` table in SQLite, included in normal database backups. Records attribute requests and memory access/mutations to authenticated principal IDs. Queries, memory bodies, response bodies, bearer values, and secret names are not retained in this ledger.
+`MEMNEST_ALLOWED_MODEL_PROVIDERS` is a comma-separated list of providers that may read memory in pi. With any other model, searching, reading and opening task cards are blocked.
 
-A request's attempt is recorded before its handler runs. Audit failures block access. A completion-audit failure can happen after a mutation committed, so a failure response does not prove the mutation was undone; inspect the initial event and operation state before retrying. This is an operator-controlled audit trail, not a tamper-proof external ledger.
+## Limits
 
-## Retention and deletion
-
-Add a `retention_days` mapping to the policy, for example `"retention_days": {"company-project": 90}`. Values are 1 to 3650 days. This maximum age uses the record's stored creation timestamp, not an inferred source event date, and overrides pinned/importance/type exemptions for that project. Unconfigured projects keep the normal preservation-first policy. Existing hidden records without a known scope need administrator review rather than guessed ownership.
-
-Expired records first move to trash. Trash defaults to 30 days; `MEMNEST_TRASH_RETENTION_DAYS` accepts 0 to 3650. A value of zero makes the next lifecycle pass eligible to remove trash. Administrators can run the existing lifecycle immediately with `POST /retention`.
-
-Archival plaintext copies are now off by default. `MEMNEST_ARCHIVE=1` explicitly opts in; existing archives are not removed by changing this setting.
-
-`POST /purge` accepts `{"ids":["<returned memory ID>"]}` and permanently removes already-trashed records from the serving database and derived indexes. Active records return a conflict and must be soft-deleted first. Current project write permission is required. Identified transcript tombstones prevent replay of the same event from recreating it.
-
-Purge is not physical secure erasure. It does not delete previous archive files, backups, original host transcripts, legacy derived copies, or text already sent to another model. SSD/WAL behavior and operator-held copies need an organization-level deletion plan. The response states these limits rather than claiming every copy vanished.
-
-## Model routing
-
-In pi, `MEMNEST_ALLOWED_MODEL_PROVIDERS` is an optional comma-separated allowlist. For example, a trusted deployment can allow only its registered local provider. The bridge blocks new searches, memory reads, credential reads, and task card lookups for unapproved or unknown model contexts before sending a retrieval request.
-
-This checks the runtime's declared provider ID. It cannot attest that a proxy stays local, restrict other API clients, stop an authorized user from copying data, or erase older conversation history. Start a fresh session when changing data/model boundaries and enforce actual egress at your trusted gateway. Local storage by itself does not keep retrieved text away from a cloud model.
-
-The optional core `evidence_only` search uses only a credential-free loopback Ollama URL configured through `MEMNEST_EVIDENCE_URL`; it does not permit a cloud inference URL. Its model-selected excerpts are not truth verification.
-
-## Executable checks
-
-```sh
-python3 scripts/test-access-policy.py
-(cd pi-extension && npm run build && node test/model-policy.mjs)
-```
-
-The isolated tests exercise real HTTP/MCP reads and mutations, forged scope metadata, cross-project IDs and batches, history restoration, secret/statistics/audit restrictions, content-free attribution, protected-store restart, pinned record expiry, permanent deletion, and transcript replay. They do not expose or erase the production store.
+- Anyone who can read the server's files can read all memories. Run agents you do not trust under another OS account.
+- Once a store has been opened with a policy, it does not open without one. This prevents someone from removing the setting to get around it.
+- Text that a member has already received is out of the server's control.
+- There is no single sign-on.

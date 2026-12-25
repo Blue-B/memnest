@@ -78,6 +78,27 @@ MEMNEST_URL=http://127.0.0.1:3150 MEMNEST_DB=/tmp/memnest-dev/memory.db npm run 
 skips the live section when nothing answers, and its calls are read paths only.
 It does not create memories.
 
+### Feature checks
+
+These start their own temporary server and delete it afterwards. They need a
+debug build (`cd core && cargo build`) and the embedding model that the core
+tests download.
+
+| Script | Checks |
+| --- | --- |
+| `scripts/test-history-import.py` | importing old conversations |
+| `scripts/test-bounded-retrieval.py` | reading long records in pages |
+| `scripts/test-approach-outcomes.py`, `scripts/test-code-evidence.py` | notes about attempts and files |
+| `scripts/test-access-policy.py` | team permissions, audit, retention |
+| `scripts/test-memory-lifecycle.py`, `scripts/test-lifecycle-safety.py` | trash, restore, purge |
+| `scripts/test-status-diagnostic.py` | `memnest status --diagnose` |
+| `scripts/test-mcp-readonly-gateway.mjs` | the read-only gateway |
+
+`scripts/verify-contract.sh <url> <binary> <data dir>` compares a running
+instance with the documentation. Give it a temporary one.
+
+The diagrams in `docs/assets` are drawn by `python3 docs/assets/diagrams.py`.
+
 ## Continuous integration
 
 Workflows live in `.github/workflows/` and are filtered by path, so a change

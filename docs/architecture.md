@@ -4,126 +4,62 @@
 
 [English](architecture.md) | [한국어](architecture.ko.md)
 
-memnest is one Rust binary. Installed as a service it runs as two processes, a server that owns the data and a watcher that feeds it conversations. Agents talk to the server.
+memnest is one Rust program that runs as two processes. The server owns all data and answers agents. The watcher reads the session files your agents write and sends new messages to the server.
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/architecture-dark.svg">
-    <img src="assets/architecture-light.svg" alt="Agents write session files that memnest watch follows; agents also call memory tools on the memnest server, which stores everything in ~/.memnest" width="820">
+    <img src="assets/architecture-light.svg" alt="Agents reach the memnest server over MCP or HTTP. memnest watch sends it new messages from session files. The server stores everything in ~/.memnest and keeps one daily backup." width="960">
   </picture>
 </p>
 
-## Entry points
+Three pages go further:
 
-| Command | Role | Source |
+- [Search](search.md): embeddings, kNN, BM25 and how the two result lists become one
+- [Server](server.md): protocols, access control, background work
+- [Storage](storage.md): what is saved where, and how the vault is encrypted
+
+## Parts
+
+| Part | What it does | Source |
 | --- | --- | --- |
-| `memnest` | HTTP API and MCP endpoint, indexes, lifecycle, daily backup | `core/src/server/`, `core/src/lifecycle/`, `core/src/auto_backup.rs` |
-| `memnest watch` | Follows session files and sends new messages to the server | `core/src/watch.rs` |
-| `memnest hook` | Answers a host's prompt hook with task cards | `core/src/hook.rs`, `core/src/server/task_cards.rs` |
-| `memnest search` | Searches transcript files directly, without the server | `core/src/watch/search.rs` |
-| `memnest --mcp` | MCP over stdio, for clients that start their own server | `core/src/server/mcp.rs` |
+| `memnest` | The server: HTTP API, MCP, search, storage | `core/src/server/` |
+| `memnest watch` | Follows session files of Claude Code, Codex and pi | `core/src/watch.rs` |
+| `memnest hook` | Hands task cards to Claude Code and Codex when you send a prompt | `core/src/hook.rs` |
+| `memnest search` | Searches session files directly, without the server | `core/src/watch/search.rs` |
+| `pi-extension/` | Tools and commands for pi | `pi-extension/src/` |
+| Gateway | Lets web assistants read memory through a public address | `scripts/mcp-readonly-gateway.mjs` |
 
-The pi extension in `pi-extension/` is a thin client. It registers the tools and commands and pins open task cards into the prompt.
+## From a message to an answer
 
-## Saving
-
-1. Strings that look like credentials are redacted.
-2. The text is embedded locally.
-3. The row and an index job are written in one SQLite transaction.
-4. The keyword and vector indexes catch up from that job. A crash in between leaves the job in place, and the next start finishes it.
-
-A message captured by `watch` carries the session, the working folder and an event ID, so reading the same transcript again does not store it twice.
-
-## Searching
-
-1. The question is embedded with the same model.
-2. Two lists of up to 80 candidates are collected within the requested scope: the nearest vectors, compared exactly, and the best keyword matches (BM25).
-3. The lists are merged by rank. A conversation turn gets a small boost when the turn next to it matches too.
-4. Shared words, importance, kind and age adjust the order.
-5. Results that say nearly the same thing are thinned out, and three are returned by default.
-
-If another project holds clearly better matches, the reply names that project and a count, never its text. No language model runs in either path.
-
-## Data directory
-
-| Path | Contents |
-| --- | --- |
-| `memory.db` | Every memory, task card and vault entry |
-| `text_index/`, `vectors/` | Search indexes, rebuilt from `memory.db` when missing |
-| `models/` | The embedding model |
-| `master.key` | Key for the vault |
-| `api-token` | Token the vault API asks for |
-| `watch-cursors.db`, `watch-state.json` | How far each session file has been read |
-
-The daily backup is next to it, in `~/.memnest.backups`.
+1. You talk to an agent. It writes the conversation to its own session file, as it always does.
+2. Within about five seconds `memnest watch` reads the new lines and posts the visible messages to the server. Reasoning, tool output and images are left out.
+3. The server masks anything that looks like a credential, computes an embedding and saves the message in SQLite. The search indexes follow.
+4. Later, any connected agent calls `memory_search`. The server compares the question by meaning and by words, merges both lists and returns the best three records with their IDs.
+5. The agent answers from those records, or opens the full text with `memory_get`.
 
 ## Design decisions
 
-### Embeddings run locally
+### Everything runs on your machine
 
-The store holds decisions, corrections, and conversation history. Sending every memory and query to a hosted embedding API would contradict the local-first boundary.
+The store holds decisions and private conversations, so the embedding model runs locally too. No request leaves the machine when something is saved or searched.
 
-The Rust engine uses `fastembed` to run ONNX models in-process without a Python sidecar. The first operation that needs embeddings downloads the selected model. `memnest --warmup-embedding` lets an operator do that before the service starts.
+### The original text is kept
 
-### multilingual-e5-base is the default
-
-A memory store can mix languages within one project, so the default must be multilingual. The model also has to stay small enough to run beside an editor, a browser and a coding agent. `intfloat/multilingual-e5-base` is the middle choice between model size, vector size, and multilingual retrieval quality.
-
-The model remains configurable:
-
-```bash
-MEMNEST_EMBED_MODEL=BAAI/bge-m3
-MEMNEST_EMBED_DIM=1024
-```
-
-Existing vectors use the previous dimension, so changing the model requires rebuilding the vector index.
-
-### Keyword and vector search stay separate
-
-BM25 finds exact tokens such as a port number or crate name but can miss a paraphrase. Vector similarity finds paraphrases but can drift past the literal text. The query decides which behavior matters, and the query is unknown when a memory is written, so each memory is indexed both ways.
-
-The two searches return incomparable scores. Reciprocal Rank Fusion combines their positions instead of adding a BM25 score to a vector distance. MMR runs after fusion so near-duplicate memories do not fill the result set.
-
-Neither search method proves that the store contains an answer. Callers must treat returned memories as candidates to verify.
+Nothing summarizes or rewrites a conversation. A summary can drop the one sentence that mattered, and it needs a model, a provider and a budget. Task cards are the exception by design: the agent doing the work writes them, and the conversation stays next to them.
 
 ### SQLite is the source of truth
 
-SQLite holds every original record. The Tantivy keyword index and the vector file are derived from it and can be rebuilt.
+The search indexes are derived from `memory.db`. If they are lost or damaged, the server rebuilds them at the next start.
 
-A memory row and its `index_queue` job are written in one transaction. The job is cleared after the keyword index commits and the vector change can be recovered from a checkpoint plus SQLite's changed IDs. A crash leaves enough information for startup to finish or rebuild the interrupted work.
+### Session files instead of an integration per agent
 
-Only one process may write a data directory. A second writer is rejected instead of racing SQLite and the indexes.
+MCP carries tool calls and does not show a server the conversation. The agents already write complete session files, so one watcher covers all of them.
 
-### Workspace scope uses a path hash
+### A hook must never block you
 
-Memories are partitioned by working directory, but the public workspace ID is a stable hash of the normalized absolute path. This keeps two directories with the same basename separate without exposing the full local path.
+`memnest hook` runs while your prompt is being sent. If the server is down it prints nothing and exits successfully.
 
-An inferred search covers the current workspace plus `playbook`. A cross-project search requires `project=all`.
+### Only task cards enter a prompt by themselves
 
-### Corrections preserve history
-
-A caller replaces an outdated memory by saving the new value with `supersedes=<id>`. Both changes use one SQLite transaction and the old row moves to the hidden `_superseded` collection.
-
-Memnest does not read source code and cannot decide that a saved statement became false. The caller that observes the change must write the correction.
-
-### Secrets are separate from searchable memory
-
-Ordinary memory text is stored unencrypted because the keyword and vector indexes must read it. Credential-shaped strings are redacted before storage, but pattern matching cannot catch every secret.
-
-Credentials belong in the AES-256-GCM vault. Model-facing vault tools remain hidden unless `MEMNEST_EXPOSE_SECRET_TOOLS=1` is set for a trusted process.
-
-### The prompt hook fails open
-
-`memnest hook` runs while a user is sending a prompt. If the service is unavailable or another error occurs, it prints nothing and exits successfully. Task cards must not stop someone from using their agent.
-
-### Transcript capture uses one watcher
-
-MCP exposes tool calls but not host conversation events. `memnest watch` therefore reads the transcript files already written by pi, Claude Code, and Codex.
-
-The watcher stores visible user and assistant text and skips system prompts, reasoning, tool traffic, images, and subagent sidechains. One capture path is smaller and easier to audit than a separate extension for every host.
-
-### No language model rewrites the history
-
-Transcripts are stored as they were written and stay searchable. A summary written by a model can drop the one sentence that mattered, and it would add a provider, a cost and a second version of the truth. Task cards are written by the agent that is doing the work, and the original conversation is kept beside them. See [task cards](task-cards.md).
-
-Only task cards are added to a prompt automatically. An agent reads other memories when it asks for them.
+Earlier versions added matching memories to every prompt. In a month of real use that happened three times, and all three were irrelevant, so agents now search when they need something.

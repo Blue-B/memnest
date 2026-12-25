@@ -2,25 +2,28 @@
 
 [English](README.md) | [한국어](README.ko.md)
 
-## Guides
+## Using memnest
 
-- [Operations](operations.md): requirements, install, upgrade, backup, configuration
-- [Task cards](task-cards.md): carry a piece of work across sessions and agents
+- [Installation](install.md)
+- [Task cards](task-cards.md): continue a piece of work in another session or agent
 - [Importing past conversations](history-import.md)
+- [Memory tools](tools.md): what agents can call, with examples
 - [Web connectors](web-connectors.md): read-only access from ChatGPT, Claude and Grok
-- [Team access](team-access.md): named principals, audit and retention
-- [Reading long sources](bounded-retrieval.md): page through a record and its neighbours
-- [Recording what worked](approach-outcomes.md): save an attempt with its outcome
-- [Code evidence](code-evidence.md): check whether files changed since a memory was saved
-- [Adapters](../adapters/README.md): connect another agent over MCP or HTTP
 
-## Reference
+## Running it
 
-- [Architecture](architecture.md) and design decisions
-- [Benchmarks](benchmarks.md)
+- [Configuration](configuration.md): environment variables and commands
+- [Operations](operations.md): backup, restore, clean-up, troubleshooting
+- [Team access](team-access.md): several users on one server
 - [Security](../SECURITY.md)
-- Changelogs: [core](../core/CHANGELOG.md), [pi extension](../pi-extension/CHANGELOG.md)
 
-## Notes
+## How it is built
 
-[notes/](notes/) holds dated experiments and validation records. They explain why some things work the way they do and are not needed to use memnest.
+- [Architecture](architecture.md)
+- [Search](search.md): embeddings, kNN, BM25, ranking
+- [Server](server.md): protocols, access check, endpoints
+- [Storage](storage.md): files, tables, vault
+- [Benchmarks](benchmarks.md)
+- [Connecting another agent](../adapters/README.md)
+
+Changelogs: [core](../core/CHANGELOG.md), [pi extension](../pi-extension/CHANGELOG.md). Dated experiments are in [notes](notes/).

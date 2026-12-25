@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Print the Markdown tables used in docs/benchmarks.md from result JSON files.
+"""Print the Markdown tables used in docs/notes/benchmarks-log.md from result JSON files.
 
     python3 benchmarks/retrieval/tables.py locomo results/<file>.json
     python3 benchmarks/retrieval/tables.py longmemeval results/<file>.json
