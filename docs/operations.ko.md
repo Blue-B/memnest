@@ -275,7 +275,7 @@ memnest --help
 | `MEMNEST_TOKEN` | 로컬이 아닌 주소에 바인드할 때 필수. 클라이언트는 `Authorization: Bearer <token>`을 보냄. `memnest hook`, `memnest watch`, pi 확장은 루프백이나 `https` 주소로만 보냄 |
 | `MEMNEST_EMBED_MODEL` | 임베딩 모델. 기본값 `intfloat/multilingual-e5-base` |
 | `MEMNEST_EMBED_DIM` | 임베딩 차원. 기본값 768 |
-| `MEMNEST_EMBED_IDLE_UNLOAD_SECS` | 임베딩 요청이 이 시간(초) 동안 없으면 모델을 메모리에서 내림. 기본값 900. 다음 요청 때 몇 초 걸려 다시 올림. `0`이면 계속 올려 둠 |
+| `MEMNEST_EMBED_IDLE_UNLOAD_SECS` | 임베딩 요청이 이 시간(초) 동안 없으면 모델을 메모리에서 내림. 기본값 900. 다음 요청 때 몇 초 걸려 다시 올림. `0`이면 계속 올려 둠. pi, Claude Code, Codex에서 프롬프트를 보내면 첫 검색 전에 미리 올림 |
 | `MEMNEST_TTL_AUTOLOG_DAYS` | 예전 AutoLog 보존 기간. 기본값 30. 대화 이벤트는 영구 보존 |
 | `MEMNEST_ARCHIVE` | `0`이면 영구 삭제 전에 보관 JSONL을 쓰지 않음 |
 | `MEMNEST_EXPOSE_SECRET_TOOLS` | `1`이면 MCP와 pi 확장에 금고 도구 4개를 공개. 기본은 숨김 |

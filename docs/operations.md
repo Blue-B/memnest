@@ -275,7 +275,7 @@ For previously tracked history, use `memnest watch --path /absolute/original/ses
 | `MEMNEST_TOKEN` | Required for a non-local bind; clients send `Authorization: Bearer <token>`. `memnest hook`, `memnest watch` and the pi extension send it only to a loopback or `https` URL |
 | `MEMNEST_EMBED_MODEL` | Embedding model, defaults to `intfloat/multilingual-e5-base` |
 | `MEMNEST_EMBED_DIM` | Embedding dimension, defaults to 768 |
-| `MEMNEST_EMBED_IDLE_UNLOAD_SECS` | Seconds without an embedding request before the model is released from memory, defaults to 900; the next request reloads it in a few seconds. `0` keeps it loaded |
+| `MEMNEST_EMBED_IDLE_UNLOAD_SECS` | Seconds without an embedding request before the model is released from memory, defaults to 900; the next request reloads it in a few seconds. `0` keeps it loaded. A prompt in pi, Claude Code or Codex starts the reload ahead of the first search |
 | `MEMNEST_TTL_AUTOLOG_DAYS` | Legacy AutoLog retention window, defaults to 30; transcript events are permanent |
 | `MEMNEST_ARCHIVE` | Set to `0` to stop writing archive JSONL before hard deletion |
 | `MEMNEST_EXPOSE_SECRET_TOOLS` | Set to `1` to expose four vault tools to MCP and the pi extension; hidden by default |

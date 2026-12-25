@@ -887,13 +887,18 @@ pub async fn endpoint(State(system): State<System>, Json(args): Json<Value>) -> 
 
 /// `POST /task-card/hook`: what `memnest hook` asks for on each host event.
 pub async fn hook_endpoint(State(system): State<System>, Json(req): Json<Value>) -> Json<Value> {
+    let prompt = req
+        .get("prompt")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if !prompt.is_empty() {
+        super::api::warm_model(&system).await;
+    }
     let context = hook(
         &system,
         &arg(&req, "event"),
         &arg(&req, "session_id"),
-        req.get("prompt")
-            .and_then(Value::as_str)
-            .unwrap_or_default(),
+        prompt,
         &arg(&req, "source"),
     )
     .await;

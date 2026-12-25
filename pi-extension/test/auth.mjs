@@ -59,6 +59,11 @@ assert.equal(
 	"extension registration must not write transcript data",
 );
 
+// The wake-up hook asks the core to load its model and brings nothing into the prompt.
+const sentBefore = requests.length;
+assert.equal(await hooks.get("before_agent_start")[1]({ prompt: "private words" }, {}), undefined);
+assert.deepEqual(requests.slice(sentBefore).map(({ url, init }) => [new URL(url).pathname, init.body]), [["/warm", "{}"]]);
+
 const command = commands.get("memnest");
 assert.ok(command, "/memnest command should register");
 const notices = [];

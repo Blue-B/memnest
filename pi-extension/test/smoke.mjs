@@ -61,8 +61,8 @@ assert("ESM bundle loads", typeof mod.default === "function");
 await mod.default(proxy);
 assert("register() called without throwing", true);
 assert("/memnest command registered", commands.has("memnest"));
-// Task cards add the only prompt hook; automatic recall was removed in 0.7.0.
-assert("Only the task card prompt hook", hooks.filter((h) => h === "before_agent_start").length === 1);
+// Task cards, and the one that wakes an idle core. Automatic recall was removed in 0.7.0.
+assert("Only the task card and wake-up prompt hooks", hooks.filter((h) => h === "before_agent_start").length === 2);
 assert("Only the task card compaction hook", hooks.filter((h) => h === "session_compact").length === 1);
 const AUTOLOG_HOOKS = [
 	"input",

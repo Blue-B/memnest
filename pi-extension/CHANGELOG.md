@@ -6,6 +6,7 @@ All notable changes to `pi-memnest` are recorded here.
 
 ## [0.8.0] - 2026-12-25
 
+- Sending a prompt wakes an idle core, so the first `memory_search` no longer waits about 2 seconds for its model. Needs core 0.8.0.
 - Reminders about an open card no longer pile up after compactions, and they are gone once the card is closed or done.
 - When the core does not answer in time, the model is told the card list could not be checked, not that there are no cards.
 

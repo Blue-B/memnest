@@ -64,6 +64,7 @@ pub fn create_router(system: Arc<RwLock<MemorySystem>>) -> Router {
     Router::new()
         .route("/health", get(api::health))
         .route("/search", post(api::search))
+        .route("/warm", post(api::warm))
         .route("/chunk/{id}", get(api::get_chunk_full))
         .route("/context", post(api::context_pack))
         .route("/add", post(api::add))
@@ -163,6 +164,35 @@ mod http_tests {
                 .unwrap()
                 .status();
             assert_eq!(status.as_u16(), 415, "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_prompt_loads_the_model_before_the_first_search() {
+        for (path, body, loads) in [
+            ("/warm", json!({}), true),
+            (
+                "/task-card/hook",
+                json!({"event": "UserPromptSubmit", "session_id": "s", "prompt": "hi"}),
+                true,
+            ),
+            (
+                "/task-card/hook",
+                json!({"event": "SessionStart", "session_id": "s"}),
+                false,
+            ),
+        ] {
+            let (_tmp, system) = build_system().await;
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}{path}", listener.local_addr().unwrap());
+            let router = super::create_router(system.clone());
+            tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+            let embedder = system.read().await.embedder.clone();
+            assert!(!embedder.is_loaded());
+            let sent = client().post(url).json(&body).send().await.unwrap();
+            assert!(sent.status().is_success(), "{path}");
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            assert_eq!(embedder.is_loaded(), loads, "{path}");
         }
     }
 

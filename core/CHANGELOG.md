@@ -18,6 +18,8 @@ All notable changes to the `memnest` Rust engine are recorded here.
 - Category, saved-only and newest-first requests filter before candidates are cut, so a match is no longer hidden behind many conversation turns.
 - Search is much faster on a large store. It read every turn of a folder or project again for each conversation among the candidates, and decoded every vector in scope from SQLite. On a copy of a store with 84,000 memories, the median fell from 2.3 s to 0.03 s across all projects and from 1.0 s to 0.07 s in the current folder (60 questions asked twice, second time measured).
 - The model's weights are mapped from the model file instead of copied. Right after loading, the server held 1.04 GB instead of 1.77 GB, and the first search after the model was released took 1.9 s instead of 3.3 s. The first load writes a small `model.onnx` that points into the original, now named `model.original.onnx`. Older versions can open it.
+- An idle server loads the released model when a prompt is sent, not when the search arrives. A search 2 seconds after the prompt took 0.08 s instead of 1.8 s. The pi extension and `memnest hook` do this; other clients can call `POST /warm`.
+- `/health` answers while the model is loading.
 - Listing the newest task cards no longer waits for the embedding model, so the list at session start does not time out after an idle period.
 
 ### Fixed

@@ -1024,7 +1024,7 @@ impl Database {
         let (comparison, order) = if before { ("<", "DESC") } else { (">", "ASC") };
         let sql = format!(
             "SELECT id, project, document, X'', metadata, created_at, updated_at
-            FROM chunks WHERE project = ?1
+            FROM chunks INDEXED BY idx_chunks_session WHERE project = ?1
             AND json_extract(metadata, '$.session_id') = ?2
             AND json_extract(metadata, '$.source') = ?3
             AND json_extract(metadata, '$.cwd') IS ?4

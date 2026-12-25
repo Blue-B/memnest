@@ -527,6 +527,18 @@ pub(crate) async fn run_hybrid_search_scope(
     .0
 }
 
+/// Loads the embedding model in the background. A client calls this when a prompt is
+/// sent: the agent's first search comes seconds later, and loading takes about two.
+pub async fn warm(State(system): State<Arc<RwLock<MemorySystem>>>) -> axum::http::StatusCode {
+    warm_model(&system).await;
+    axum::http::StatusCode::ACCEPTED
+}
+
+pub(crate) async fn warm_model(system: &Arc<RwLock<MemorySystem>>) {
+    let embedder = system.read().await.embedder.clone();
+    tokio::task::spawn_blocking(move || embedder.warm());
+}
+
 pub(crate) async fn embed_query(
     system: &Arc<RwLock<MemorySystem>>,
     query: &str,

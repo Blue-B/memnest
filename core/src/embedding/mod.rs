@@ -102,8 +102,26 @@ impl Embedder {
         self.dim
     }
 
+    /// Never waits: a model that is loading or embedding right now counts as loaded.
     pub fn is_loaded(&self) -> bool {
-        self.model.lock().is_ok_and(|slot| slot.model.is_some())
+        match self.model.try_lock() {
+            Ok(slot) => slot.model.is_some(),
+            Err(error) => matches!(error, std::sync::TryLockError::WouldBlock),
+        }
+    }
+
+    /// Loads a released model, so that the search that follows does not wait for it.
+    pub fn warm(&self) {
+        if !self.keep_loaded {
+            return;
+        }
+        let Ok(mut slot) = self.model.lock() else {
+            return;
+        };
+        match self.ensure_model(&mut slot.model) {
+            Ok(_) => slot.last_used = Instant::now(),
+            Err(error) => tracing::warn!("embedding model not loaded ahead of a search: {error:#}"),
+        }
     }
 
     pub fn encode_query(&self, text: &str) -> Result<Vec<f32>> {

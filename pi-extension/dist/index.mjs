@@ -5122,6 +5122,9 @@ function registerTool(pi, name, label, description, parameters, execute) {
 function register(pi) {
   const { status: taskCardStatus, control: cardControl } = installTaskCards(pi, call);
   installCommands(pi, { call, url: URL2, cards: cardControl });
+  pi.on("before_agent_start", (_event, ctx) => {
+    if (memoryReadAllowed(ctx)) void call("/warm", {});
+  });
   pi.registerCommand?.("memnest", {
     description: "Show Memnest status, stored memory count, task cards, and search latency",
     handler: async (_args, ctx) => {

@@ -116,6 +116,10 @@ function registerTool(
 export default function register(pi: ExtensionAPI): void {
 	const { status: taskCardStatus, control: cardControl } = installTaskCards(pi, call);
 	installCommands(pi, { call, url: URL, cards: cardControl });
+	// The agent's first search comes seconds after the prompt; an idle core loads its model meanwhile.
+	pi.on("before_agent_start", (_event: any, ctx: any) => {
+		if (memoryReadAllowed(ctx)) void call("/warm", {});
+	});
 	pi.registerCommand?.("memnest", {
 		description: "Show Memnest status, stored memory count, task cards, and search latency",
 		handler: async (_args: string, ctx: any) => {
