@@ -67,8 +67,6 @@ The last two need a core with `POST /recent` and `POST /reviewed` (0.6.0 or newe
 
 Without a UI (`pi -p`) the commands print text and do not ask anything. If the core is not running they say so in one line.
 
-`/relay [first request]` does use the model. It saves the task card and opens a new session in the same window with only that card, a shortcut for saving the card, `/new`, and opening the card again. Your text becomes the first request; without it, the model goes on with the card's next step and asks first if that step is waiting for your approval. The old session stays available through `/resume`. If the card cannot be saved or subagents are still running, the session does not change.
-
 ## Conversation capture
 
 The extension stores no conversation itself. `memnest watch` on the core side captures pi, Claude Code, and Codex transcripts, so nothing is stored twice. See [conversation capture and history import](https://github.com/Blue-B/memnest/blob/main/docs/history-import.md).

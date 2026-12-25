@@ -4258,10 +4258,10 @@ var NO_CARDS = "[memnest task cards] No saved task cards were found. Work that s
 var REMEMBER_NO_CARD = "[memnest task cards] No task card is open in this session. If this fact belongs to ongoing work that started on an earlier day or will go on later, also save a task card for that work with task_card action=save in this run (open the existing card instead if one covers it). Single facts from one-off tasks need no card.";
 var COMPACTED_NO_CARD = "[memnest task cards] The conversation was just compacted and no task card is open. If this work continues from an earlier session or will go on in a later one, save a task card with task_card action=save in this run, so the goal, decisions, and the user's words survive; if it is a one-off task, ignore this.";
 var FORMAT = "Sections: Goal; User policies and prohibitions (dated, close to the user's words, note repeats); Decisions and reasons; Done (what, where); Tried and failed (why); Current state (numbers); Next and waiting; Unverified. Keep what is still valid, move finished items to Done, no tool output, no guesses, under about 6000 characters. Do not copy the user's-own-words section; memnest keeps it.";
-function within(promise, fallback, ms = 1500) {
+function within(promise, fallback) {
   return Promise.race([
     promise,
-    new Promise((resolve) => setTimeout(() => resolve(fallback), ms).unref?.())
+    new Promise((resolve) => setTimeout(() => resolve(fallback), 1500).unref?.())
   ]);
 }
 function result(text, error = false) {
@@ -4357,7 +4357,6 @@ var staleNote = (titles) => {
 };
 function installTaskCards(pi, call2) {
   let open = [];
-  let saved = [];
   let pinOrder = 0;
   let scope = randomUUID();
   const reminder = (notes) => ({
@@ -4669,7 +4668,6 @@ Most recently saved: ${recent[0].title}` : ""}${crowded}`
           const r2 = await call2("/task-card", { action: "save", title, text: body, cwd: ctx?.cwd, log: said });
           if (r2.error) return result(r2.text, true);
           pending = [];
-          saved.push(title);
           const now = await storedCard(title);
           setOpen({ title, body, log: said, ...now });
           let rules = "";
@@ -4704,7 +4702,6 @@ ${compose(body, log)}`,
         if (r.error && r.text.includes("reserved")) door = void 0;
         if (r.error) return result(door === void 0 ? `${r.text}; save again` : r.text, true);
         pending = [];
-        saved.push(title);
         const id = (() => {
           try {
             return JSON.parse(r.text)?.id;
@@ -4744,11 +4741,7 @@ ${defuse(compose(got.opened.body, got.opened.log ?? []))}`);
       return "error" in got ? { error: got.error === "missing" ? `no task card titled "${card.title}"` : "could not read the task card" } : { dropped: got.dropped };
     },
     close: closeCard,
-    done: (card) => finishCard(card.title, card),
-    openTitles: () => open.map((c) => c.title),
-    takeSaved: () => saved.splice(0),
-    stored: async (title) => !!await within(writing.catch(() => {
-    }).then(() => storedCard(title)), void 0, 15e3)
+    done: (card) => finishCard(card.title, card)
   };
   const status = async () => {
     const found = await within(searchCards(call2), { error: "timeout" });
@@ -5027,127 +5020,6 @@ ${text.text}`);
   });
 }
 
-// src/relay.ts
-import { randomUUID as randomUUID2 } from "node:crypto";
-var TYPE = "memnest-relay";
-var WAIT_MS = 15e3;
-var CANCELLED = ["/relay was cancelled.", "/relay\uB97C \uCDE8\uC18C\uD588\uC2B5\uB2C8\uB2E4."];
-var savePrompt = (title) => `[memnest /relay] The user wants to continue this work in a fresh session that sees only the task card, not this conversation. Do only this now: ${title ? `call task_card action=save with the exact title "${title}"` : "call task_card action=save with a short title for the work this conversation is about (if a saved card already covers this same work, open it with action=get first and save under its exact title)"}. Save even if little changed, and write the complete body: everything since the last save that the next session needs, with paths, decisions, current state, and exact next steps. Under next and waiting, mark every step that still needs the user's approval or answer as waiting for the user; this request approves nothing. Start no other work. After the save succeeds, stop with one short line in the user's language.`;
-var CONTINUE = "[memnest /relay] This session continues the work in the pinned task card. memnest wrote this message, not the user, and it approves nothing. Start the card's next step now if the card shows that the user already asked for it or approved it, without redoing finished work. If that step is waiting for the user's approval or answer, or it is unclear whether it was approved, do not start it: say briefly what is waiting and ask. Reply in the language of the user's own words in the card.";
-function installRelay(pi, { call: call2, url, cards }) {
-  let running = false;
-  let aborted = false;
-  let subagents = false;
-  pi.on("agent_settled", (event) => {
-    aborted = event?.aborted === true;
-  });
-  pi.events?.on?.("subagents:rpc:v1:ready", () => {
-    subagents = true;
-  });
-  pi.on("session_start", async (event, ctx) => {
-    if (event?.reason !== "new") return;
-    const kept = ctx.sessionManager.getBranch().find((e) => e.customType === ENTRY && e.data?.model)?.data;
-    if (!kept) return;
-    const model = ctx.modelRegistry.find(kept.model.provider, kept.model.id);
-    if (model && (ctx.model?.provider !== model.provider || ctx.model?.id !== model.id)) await pi.setModel(model);
-    if (kept.thinking) pi.setThinkingLevel(kept.thinking);
-  });
-  const activeSubagents = () => new Promise((resolve) => {
-    if (!subagents) return resolve(0);
-    const requestId = randomUUID2();
-    const done = (count) => {
-      clearTimeout(timer);
-      off?.();
-      resolve(count);
-    };
-    const timer = setTimeout(done, WAIT_MS);
-    const off = pi.events.on(`subagents:rpc:v1:reply:${requestId}`, (reply) => done(reply?.data?.fleet?.totalActive));
-    pi.events.emit("subagents:rpc:v1:request", { version: 1, requestId, method: "status", source: { extension: "pi-memnest" } });
-  });
-  const blocked = async (ctx) => {
-    if (!memoryReadAllowed(ctx)) return ["This model may not read memory (MEMNEST_ALLOWED_MODEL_PROVIDERS).", "\uC774 \uBAA8\uB378\uC740 \uAE30\uC5B5\uC744 \uC77D\uC744 \uC218 \uC5C6\uAC8C \uC124\uC815\uB418\uC5B4 \uC788\uC2B5\uB2C8\uB2E4(MEMNEST_ALLOWED_MODEL_PROVIDERS)."];
-    const [health, active] = await Promise.all([within(call2("/health", void 0, "GET"), { text: "", error: true }, WAIT_MS), activeSubagents()]);
-    if (health.error) return [`Memnest does not answer at ${url}. If it has just started, try again in a minute.`, `memnest\uAC00 \uC751\uB2F5\uD558\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4(${url}). \uBC29\uAE08 \uCF30\uB2E4\uBA74 \uC7A0\uC2DC \uB4A4 \uB2E4\uC2DC \uC2E4\uD589\uD558\uC138\uC694.`];
-    if (active === void 0) return ["Could not check for running subagents.", "\uB3CC\uACE0 \uC788\uB294 \uC11C\uBE0C\uC5D0\uC774\uC804\uD2B8\uAC00 \uC788\uB294\uC9C0 \uD655\uC778\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4."];
-    if (active > 0) return [`${active} subagent(s) still running. Try again when they finish.`, `\uC11C\uBE0C\uC5D0\uC774\uC804\uD2B8 ${active}\uAC1C\uAC00 \uC544\uC9C1 \uB3CC\uACE0 \uC788\uC2B5\uB2C8\uB2E4. \uB05D\uB09C \uB4A4 \uB2E4\uC2DC \uC2E4\uD589\uD558\uC138\uC694.`];
-    return void 0;
-  };
-  const messages = (ctx, role) => ctx.sessionManager.getBranch().filter((e) => e.type === "message" && e.message.role === role).length;
-  async function relay(words, ctx) {
-    const stay = ([en, ko]) => say(ctx, `Not moved to a new session. ${en}
-\uC0C8 \uC138\uC158\uC73C\uB85C \uBC14\uAFB8\uC9C0 \uC54A\uC558\uC2B5\uB2C8\uB2E4. ${ko}`, "warning");
-    if (!ctx.hasUI) return stay(["/relay needs an interactive pi window.", "/relay\uB294 \uB300\uD654\uD615 pi \uCC3D\uC5D0\uC11C\uB9CC \uC501\uB2C8\uB2E4."]);
-    if (!ctx.isIdle()) {
-      say(ctx, "/relay waits for the current work to finish. Esc stops that work and cancels /relay.\n\uD558\uB358 \uC77C\uC774 \uB05D\uB098\uBA74 \uC774\uC5B4\uC11C \uC9C4\uD589\uD569\uB2C8\uB2E4. Esc\uB97C \uB204\uB974\uBA74 \uD558\uB358 \uC77C\uC744 \uBA48\uCD94\uACE0 /relay\uB3C4 \uCDE8\uC18C\uD569\uB2C8\uB2E4.");
-      await ctx.waitForIdle();
-      if (aborted) return stay(CANCELLED);
-    }
-    const file = ctx.sessionManager.getSessionFile();
-    if (!file) return stay(["This session is not saved to a file, so you could not come back to it.", "\uC774 \uC138\uC158\uC740 \uD30C\uC77C\uB85C \uC800\uC7A5\uB418\uC9C0 \uC54A\uC544 \uB098\uC911\uC5D0 \uB3CC\uC544\uC62C \uC218 \uC5C6\uC2B5\uB2C8\uB2E4."]);
-    const said = messages(ctx, "user");
-    if (!said && !messages(ctx, "assistant")) return stay(["There is no conversation to continue yet.", "\uC544\uC9C1 \uC774\uC5B4\uAC08 \uB300\uD654\uAC00 \uC5C6\uC2B5\uB2C8\uB2E4."]);
-    let problem = await blocked(ctx);
-    if (problem) return stay(problem);
-    const open = cards.openTitles().reverse();
-    let title = open[0];
-    if (open.length > 1) {
-      const labels = open.map((t, i) => oneLine(`${i + 1}. ${t}`));
-      title = open[labels.indexOf(await ctx.ui.select("Which task card continues in the new session? / \uC5B4\uB290 \uCE74\uB4DC\uB85C \uC774\uC5B4\uAC08\uAE4C\uC694?", labels))];
-      if (!title) return stay(CANCELLED);
-    }
-    say(ctx, "Saving the task card first. Esc cancels.\n\uBA3C\uC800 \uC791\uC5C5 \uCE74\uB4DC\uB97C \uC800\uC7A5\uD569\uB2C8\uB2E4. Esc\uB97C \uB204\uB974\uBA74 \uCDE8\uC18C\uD569\uB2C8\uB2E4.");
-    cards.takeSaved();
-    aborted = false;
-    pi.sendMessage({ customType: TYPE, content: savePrompt(title), display: false }, { triggerTurn: true });
-    await ctx.waitForIdle();
-    if (aborted) return stay(CANCELLED);
-    if (messages(ctx, "user") !== said) return stay(["You sent another message meanwhile. Run /relay again when ready.", "\uADF8\uC0AC\uC774 \uC0C8 \uBA54\uC2DC\uC9C0\uB97C \uBCF4\uB0B4\uC168\uC2B5\uB2C8\uB2E4. \uC900\uBE44\uB418\uBA74 /relay\uB97C \uB2E4\uC2DC \uC2E4\uD589\uD558\uC138\uC694."]);
-    const saved = cards.takeSaved();
-    const card = title ? saved.find((t) => t === title) : saved.at(-1);
-    if (!card) return stay(["The task card was not saved.", "\uC791\uC5C5 \uCE74\uB4DC\uAC00 \uC800\uC7A5\uB418\uC9C0 \uC54A\uC558\uC2B5\uB2C8\uB2E4."]);
-    if (!await cards.stored(card)) return stay(["The saved task card could not be read back.", "\uC800\uC7A5\uD55C \uC791\uC5C5 \uCE74\uB4DC\uB97C \uB2E4\uC2DC \uC77D\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4."]);
-    problem = await blocked(ctx);
-    if (problem) return stay(problem);
-    if (!ctx.isIdle()) return stay(["Other work started meanwhile. Run /relay again when it finishes.", "\uADF8\uC0AC\uC774 \uB2E4\uB978 \uC791\uC5C5\uC774 \uC2DC\uC791\uB410\uC2B5\uB2C8\uB2E4. \uB05D\uB09C \uB4A4 /relay\uB97C \uB2E4\uC2DC \uC2E4\uD589\uD558\uC138\uC694."]);
-    const id = ctx.sessionManager.getSessionId();
-    const data = { titles: [card], model: ctx.model && { provider: ctx.model.provider, id: ctx.model.id }, thinking: ctx.thinkingLevel };
-    const { cancelled } = await ctx.newSession({
-      // The full .jsonl path marks a fork for the core's transcript watcher, which then captures the new turns.
-      parentSession: file,
-      setup: async (session) => {
-        session.appendCustomEntry(ENTRY, data);
-        session.appendSessionInfo(oneLine(card, 80));
-      },
-      withSession: async (next) => {
-        const shown = oneLine(card, 80);
-        say(next, `New session with only the task card "${shown}" open. To go back: /resume, or pi --session ${id}
-\uC791\uC5C5 \uCE74\uB4DC "${shown}"\uB9CC \uC5F0 \uC0C8 \uC138\uC158\uC785\uB2C8\uB2E4. \uC774\uC804 \uB300\uD654\uB85C \uB3CC\uC544\uAC00\uAE30: /resume \uB610\uB294 pi --session ${id}`);
-        try {
-          if (words) await next.sendUserMessage(words);
-          else await next.sendMessage({ customType: TYPE, content: CONTINUE, display: false }, { triggerTurn: true });
-        } catch (error) {
-          if (words) next.ui.setEditorText(words);
-          say(next, `The first request was not sent: ${oneLine(error?.message ?? error, 200)}
-\uCCAB \uC694\uCCAD\uC744 \uBCF4\uB0B4\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4. \uC9C1\uC811 \uC785\uB825\uD574 \uC774\uC5B4\uAC00\uC138\uC694.`, "error");
-        }
-      }
-    });
-    if (cancelled) stay(["The switch was cancelled.", "\uC138\uC158 \uC804\uD658\uC774 \uCDE8\uC18C\uB410\uC2B5\uB2C8\uB2E4."]);
-  }
-  pi.registerCommand?.("relay", {
-    description: "Save the task card and continue in a new session here (\uCE74\uB4DC \uC800\uC7A5 \uD6C4 \uC774 \uCC3D\uC5D0\uC11C \uC0C8 \uC138\uC158\uC73C\uB85C \uC774\uC5B4\uAC00\uAE30)",
-    handler: async (args, ctx) => {
-      if (running) return say(ctx, "/relay is already running. Esc cancels it.\n/relay\uAC00 \uC774\uBBF8 \uC9C4\uD589 \uC911\uC785\uB2C8\uB2E4. Esc\uB97C \uB204\uB974\uBA74 \uCDE8\uC18C\uD569\uB2C8\uB2E4.", "warning");
-      running = true;
-      try {
-        await relay((args ?? "").trim(), ctx);
-      } finally {
-        running = false;
-      }
-    }
-  });
-}
-
 // src/auth.ts
 var host = (url) => {
   try {
@@ -5250,7 +5122,6 @@ function registerTool(pi, name, label, description, parameters, execute) {
 function register(pi) {
   const { status: taskCardStatus, control: cardControl } = installTaskCards(pi, call);
   installCommands(pi, { call, url: URL2, cards: cardControl });
-  installRelay(pi, { call, url: URL2, cards: cardControl });
   pi.registerCommand?.("memnest", {
     description: "Show Memnest status, stored memory count, task cards, and search latency",
     handler: async (_args, ctx) => {

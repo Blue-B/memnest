@@ -29,7 +29,7 @@ export type Card = { id: string; title: string; updated: string };
 const PROJECT = "task-cards";
 const DONE_PROJECT = "task-cards-done";
 const MARK = "[memnest-task-card]";
-export const ENTRY = "memnest-task-card";
+const ENTRY = "memnest-task-card";
 const PIN = "memnest task card: ";
 const MAX_CHARS = 12000;
 const MAX_OPEN = 3;
@@ -68,10 +68,10 @@ const FORMAT =
 	"Sections: Goal; User policies and prohibitions (dated, close to the user's words, note repeats); Decisions and reasons; Done (what, where); Tried and failed (why); Current state (numbers); Next and waiting; Unverified. Keep what is still valid, move finished items to Done, no tool output, no guesses, under about 6000 characters. Do not copy the user's-own-words section; memnest keeps it.";
 
 // Prompt-time lookups must not hold up the prompt when the core is slow or down.
-export function within<T>(promise: Promise<T>, fallback: T, ms = 1500): Promise<T> {
+function within<T>(promise: Promise<T>, fallback: T): Promise<T> {
 	return Promise.race([
 		promise,
-		new Promise<T>((resolve) => (setTimeout(() => resolve(fallback), ms) as any).unref?.()),
+		new Promise<T>((resolve) => (setTimeout(() => resolve(fallback), 1500) as any).unref?.()),
 	]);
 }
 
@@ -189,7 +189,7 @@ const staleNote = (titles: string[]) => {
 	return `[memnest task cards] ${titles.map((t) => `"${t}"`).join(", ")} ${many ? "are" : "is"} open but not saved in the last ${STALE_AFTER} user messages, and each message is still being recorded into ${many ? "them" : "it"}. If the conversation has moved to other work, close ${many ? "each card it left" : "it"} now with task_card action=close, then open or save the card for the current work if it spans sessions. If it is still this task, save it with the current state.`;
 };
 
-/** What /memnest-cards and /relay may do with cards: the same steps the task_card tool takes, without the model. */
+/** What the /memnest-cards command may do with cards: the same steps the task_card tool takes, without the model. */
 export type CardControl = {
 	list: (finished: boolean) => Promise<{ cards: Card[] } | { error: string }>;
 	isOpen: (title: string) => boolean;
@@ -198,19 +198,12 @@ export type CardControl = {
 	open: (card: Card) => Promise<{ error: string } | { dropped?: string }>;
 	close: (title: string) => string | undefined;
 	done: (card: Card) => Promise<string | undefined>;
-	/** Titles open in this session, oldest first. */
-	openTitles: () => string[];
-	/** Titles the model saved since the last call. */
-	takeSaved: () => string[];
-	/** Whether the core returns the card now, after this session's pending writes. */
-	stored: (title: string) => Promise<boolean>;
 };
 
-/** Installs task cards; returns a status reader for the /memnest command and the controls for /memnest-cards and /relay. */
+/** Installs task cards; returns a status reader for the /memnest command and the controls for /memnest-cards. */
 export function installTaskCards(pi: any, call: Call): { status: () => Promise<string[]>; control: CardControl } {
 	// Opened cards, oldest first; body and log are fetched lazily after a resume.
 	let open: Open[] = [];
-	let saved: string[] = [];
 	let pinOrder = 0;
 	// Keep the entire append-only tail until the prefix changes anyway. A save is not such a boundary.
 	let scope = randomUUID();
@@ -560,7 +553,6 @@ export function installTaskCards(pi: any, call: Call): { status: () => Promise<s
 					const r = await call("/task-card", { action: "save", title, text: body, cwd: ctx?.cwd, log: said });
 					if (r.error) return result(r.text, true);
 					pending = [];
-					saved.push(title);
 					const now = await storedCard(title);
 					setOpen({ title, body, log: said, ...now });
 					// For a new card the core lists the rules already stored for this work; pass that on.
@@ -600,7 +592,6 @@ export function installTaskCards(pi: any, call: Call): { status: () => Promise<s
 				if (r.error && r.text.includes("reserved")) door = undefined;
 				if (r.error) return result(door === undefined ? `${r.text}; save again` : r.text, true);
 				pending = [];
-				saved.push(title);
 				// Without an id the card stays pinned, but new messages wait for the next save.
 				const id = (() => {
 					try {
@@ -640,9 +631,6 @@ export function installTaskCards(pi: any, call: Call): { status: () => Promise<s
 		},
 		close: closeCard,
 		done: (card) => finishCard(card.title, card),
-		openTitles: () => open.map((c) => c.title),
-		takeSaved: () => saved.splice(0),
-		stored: async (title) => !!(await within(writing.catch(() => {}).then(() => storedCard(title)), undefined, 15000)),
 	};
 
 	// What /memnest shows: the active cards and which ones this session records into.

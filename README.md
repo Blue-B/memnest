@@ -115,8 +115,6 @@ No language model runs in any of these steps, which is why saving and searching 
 
 For work that runs over several days. Your AI writes the card, Memnest adds your own messages to it word for word, and the next session opens the card and continues. In a replay of a real five-day pi session, the reply read 174K context tokens instead of 321K. Your stated policy was respected in 3 of 3 blind-graded runs with the card, against 0 of 3 without it. A card does not force the model to follow it. [How it works and limits](docs/task-cards.md)
 
-In pi, `/relay` hands over in one step: the model saves the card, and a new session opens in the same window with only that card. It is a shortcut for saving the card, typing `/new`, and opening the card again.
-
 ## Commands in pi
 
 Type these in pi to look at memnest yourself. They run without the model and add nothing to its context.
