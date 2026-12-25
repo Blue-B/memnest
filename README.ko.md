@@ -91,16 +91,12 @@ memnest search --all 결제 재시도  # 모든 폴더
 
 ## 동작 방식
 
-```mermaid
-flowchart LR
-    A["Claude Code, Codex, pi"] -- 세션 파일 --> W[memnest watch]
-    A -- 기억 도구 --> S
-    C["Cursor, 그 밖의 MCP 클라이언트"] -- 기억 도구 --> S
-    W -- 새 메시지 --> S["memnest 서버<br>127.0.0.1:3111"]
-    S --> D[(SQLite)]
-    S --> K[키워드 색인]
-    S --> V[벡터 색인]
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture.ko-dark.svg">
+    <img src="docs/assets/architecture.ko-light.svg" alt="에이전트의 세션 파일을 memnest watch가 읽고, 에이전트는 memnest 서버의 기억 도구를 부르며, 서버가 모두 ~/.memnest에 저장하는 구조" width="820">
+  </picture>
+</p>
 
 `memnest watch`는 에이전트가 남기는 세션 파일을 따라가며 화면에 보이는 메시지만 저장합니다. 추론 과정과 도구 출력은 저장하지 않습니다. 메시지는 쓰인 그대로 두고 키워드와 의미로 각각 색인하므로, 정확한 포트 번호도 다르게 표현한 문장도 찾을 수 있습니다. [아키텍처](docs/architecture.ko.md)
 

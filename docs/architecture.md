@@ -1,37 +1,17 @@
 # Architecture
 
-<!-- markdownlint-disable MD013 -->
+<!-- markdownlint-disable MD013 MD033 -->
 
 [English](architecture.md) | [한국어](architecture.ko.md)
 
 memnest is one Rust binary. Installed as a service it runs as two processes, a server that owns the data and a watcher that feeds it conversations. Agents talk to the server.
 
-```mermaid
-flowchart TB
-    subgraph agents [Agents]
-        CC[Claude Code]
-        CX[Codex]
-        PI[pi]
-        MC[Cursor and other MCP clients]
-    end
-    subgraph service [memnest service]
-        W[watch]
-        S["server<br>127.0.0.1:3111"]
-    end
-    subgraph data ["~/.memnest"]
-        DB[("memory.db<br>SQLite")]
-        TX[text_index]
-        VX[vectors]
-    end
-    CC & CX & MC -- MCP --> S
-    CC & CX -- prompt hook --> S
-    PI -- extension over HTTP --> S
-    CC & CX & PI -. session files .-> W
-    W -- new messages --> S
-    S --> DB
-    DB -. rebuilds .-> TX & VX
-    S --> TX & VX
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/architecture-dark.svg">
+    <img src="assets/architecture-light.svg" alt="Agents write session files that memnest watch follows; agents also call memory tools on the memnest server, which stores everything in ~/.memnest" width="820">
+  </picture>
+</p>
 
 ## Entry points
 

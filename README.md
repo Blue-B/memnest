@@ -91,16 +91,12 @@ memnest search --all webhook retry  # every folder
 
 ## How it works
 
-```mermaid
-flowchart LR
-    A["Claude Code, Codex, pi"] -- session files --> W[memnest watch]
-    A -- memory tools --> S
-    C["Cursor, other MCP clients"] -- memory tools --> S
-    W -- new messages --> S["memnest server<br>127.0.0.1:3111"]
-    S --> D[(SQLite)]
-    S --> K[keyword index]
-    S --> V[vector index]
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.svg">
+    <img src="docs/assets/architecture-light.svg" alt="Agents write session files that memnest watch follows; agents also call memory tools on the memnest server, which stores everything in ~/.memnest" width="820">
+  </picture>
+</p>
 
 `memnest watch` follows the session files your agents already write and stores the visible messages, without reasoning or tool output. Each message is kept as it was written and indexed twice, by keyword and by meaning, so a search can find an exact port number as well as a paraphrase. [Architecture](docs/architecture.md)
 

@@ -1,37 +1,17 @@
 # 아키텍처
 
-<!-- markdownlint-disable MD013 -->
+<!-- markdownlint-disable MD013 MD033 -->
 
 [English](architecture.md) | [한국어](architecture.ko.md)
 
 memnest는 Rust 실행 파일 하나입니다. 서비스로 설치하면 프로세스 두 개로 돌아갑니다. 서버가 데이터를 관리하고, 수집기가 대화를 읽어 서버에 보냅니다. 에이전트는 서버와 통신합니다.
 
-```mermaid
-flowchart TB
-    subgraph agents [에이전트]
-        CC[Claude Code]
-        CX[Codex]
-        PI[pi]
-        MC[Cursor, 그 밖의 MCP 클라이언트]
-    end
-    subgraph service [memnest 서비스]
-        W[watch]
-        S["서버<br>127.0.0.1:3111"]
-    end
-    subgraph data ["~/.memnest"]
-        DB[("memory.db<br>SQLite")]
-        TX[text_index]
-        VX[vectors]
-    end
-    CC & CX & MC -- MCP --> S
-    CC & CX -- 프롬프트 훅 --> S
-    PI -- "확장(HTTP)" --> S
-    CC & CX & PI -. 세션 파일 .-> W
-    W -- 새 메시지 --> S
-    S --> DB
-    DB -. 재구성 .-> TX & VX
-    S --> TX & VX
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/architecture.ko-dark.svg">
+    <img src="assets/architecture.ko-light.svg" alt="에이전트의 세션 파일을 memnest watch가 읽고, 에이전트는 memnest 서버의 기억 도구를 부르며, 서버가 모두 ~/.memnest에 저장하는 구조" width="820">
+  </picture>
+</p>
 
 ## 실행 방식
 
