@@ -32,7 +32,7 @@ Only `core/` is required to run memnest. The rest are optional pieces around it.
 | `core/` | Rust | The engine: HTTP API, MCP server, indexes |
 | `pi-extension/` | TypeScript | pi integration |
 | `adapters/generic-http/` | JavaScript | Reference JSONL adapter |
-| `docs/` | Markdown | Operations guide and screenshots |
+| `docs/` | Markdown | Guides, architecture, and dated notes |
 
 ## Development checks
 

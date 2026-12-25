@@ -187,7 +187,7 @@ pub struct SameSubject {
 }
 
 /// Limits for [`same_subject`], set on 272 replaced memories and their
-/// replacements in a real store (docs/search-relevance.md). The distance is
+/// replacements in a real store (docs/notes/search-relevance.md). The distance is
 /// between two stored document embeddings. A replacement sat 0.008 to 0.129
 /// from the text it replaced and the nearest other memory of the project 0.025
 /// to 0.155, so beyond the first limit distance needs shared words to agree.

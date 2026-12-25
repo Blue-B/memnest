@@ -7,7 +7,7 @@ const ENGLISH_STOPWORDS: &[&str] = &[
 /// Conversational words that say nothing about a topic. Only [`topic_keywords`]
 /// drops them; `extract_keywords` and explicit search still match them. In the
 /// 2026-11-10 measurement these words were the usual reason an unrelated memory
-/// looked related to a prompt (docs/search-relevance.md).
+/// looked related to a prompt (docs/notes/search-relevance.md).
 #[rustfmt::skip]
 const CONVERSATIONAL_FILLERS: &[&str] = &[
     "그러면", "그럼", "근데", "그런데", "그리고", "그래서", "그러니까", "그니까", "그래도", "그래", "그냥",

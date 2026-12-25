@@ -11,7 +11,7 @@ This demo checks one narrow claim: two independent clients connected to one Memn
 3. A local verifier requires the returned memory IDs and full text to match.
 4. The script also feeds a synthetic transcript in Codex's supported JSONL shape through `memnest watch`, then verifies retrieval. This checks the real parser without claiming Codex produced the fixture.
 
-These are [supported Memnest client surfaces](../adapters/README.md#supported-surfaces). The path tests persistence across independent transport clients and one shipped transcript parser. It does not launch Claude Code, Codex, pi, or an LLM, and it does not test whether an autonomous agent decides to save, recall, trust, or apply memory.
+These are [supported Memnest client surfaces](../../adapters/README.md#supported-surfaces). The path tests persistence across independent transport clients and one shipped transcript parser. It does not launch Claude Code, Codex, pi, or an LLM, and it does not test whether an autonomous agent decides to save, recall, trust, or apply memory.
 
 A separate [real-client attempt](client-validation.md) passed the pi search path. Claude Code and Codex stopped on account access and usage errors before tool use, so that attempt is not presented as a cross-agent demo.
 
@@ -35,7 +35,7 @@ memnest --data-dir "$DATA_DIR" --port 3111
 # Stop the service, then remove "$DATA_DIR" when finished.
 ```
 
-The first write or search may download the local embedding model. That cold start is not included in the terminal cast's editorial timing and can take longer than the requests' five-minute limit. See [operations](operations.md#cli-reference) for `--warmup-embedding`.
+The first write or search may download the local embedding model. That cold start is not included in the terminal cast's editorial timing and can take longer than the requests' five-minute limit. See [operations](../operations.md#cli-reference) for `--warmup-embedding`.
 
 ## Evidence produced
 
@@ -57,7 +57,7 @@ The destination contains:
 
 The script exits nonzero unless Client A reports `status: succeeded` and Client B returns that exact ID and text. HTTP success alone is not accepted as tool success.
 
-The repository's [checked-in evidence directory](demo-evidence/) is one run against a disposable service. To inspect the artifact without any player, read `transcript.txt` or the JSONL cast. If asciinema is already installed, play it with:
+The repository's [checked-in evidence directory](demo-evidence) is one run against a disposable service. To inspect the artifact without any player, read `transcript.txt` or the JSONL cast. If asciinema is already installed, play it with:
 
 ```bash
 asciinema play docs/demo-evidence/demo.cast
@@ -75,7 +75,7 @@ Neither recording is a comparative accuracy or latency benchmark. IDs, scores, a
 
 ## Try it with agents
 
-Connect two agent hosts to the same HTTP service using the [adapter guide](../adapters/README.md#mcp-clients). The following prompts make the success condition explicit.
+Connect two agent hosts to the same HTTP service using the [adapter guide](../../adapters/README.md#mcp-clients). The following prompts make the success condition explicit.
 
 In Client A:
 
@@ -99,4 +99,4 @@ This is a separate, interactive test. A successful scripted transport demo canno
 
 ## Remove the example
 
-Call `memory_delete` with every memory ID returned by repeated demo writes. Delete is soft: records move to trash, with retention described in [operations](operations.md#retention-and-recovery).
+Call `memory_delete` with every memory ID returned by repeated demo writes. Delete is soft: records move to trash, with retention described in [operations](../operations.md#retention-and-recovery).

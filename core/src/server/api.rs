@@ -2342,7 +2342,7 @@ fn add_transcript_neighbour_bonus(
 }
 
 /// Cosine-distance limits for [`on_topic`], set from labelled real prompts with
-/// multilingual-e5-base (docs/search-relevance.md). Its distances are narrow:
+/// multilingual-e5-base (docs/notes/search-relevance.md). Its distances are narrow:
 /// related memories sat at 0.11–0.16 and unrelated ones started at 0.12, so
 /// distance alone cannot decide and each limit is tied to keyword evidence.
 const ON_TOPIC_TWO_KEYWORDS: f32 = 0.18;

@@ -25,7 +25,7 @@ memnest를 실행하는 데 필요한 것은 `core/`뿐입니다. 나머지는 �
 | `core/` | Rust | 엔진: HTTP API, MCP 서버, 색인 |
 | `pi-extension/` | TypeScript | pi 연동 |
 | `adapters/generic-http/` | JavaScript | 참고용 JSONL 어댑터 |
-| `docs/` | Markdown | 운영 안내와 스크린샷 |
+| `docs/` | Markdown | 안내서, 아키텍처, 날짜별 기록 |
 
 ## 개발 검사
 

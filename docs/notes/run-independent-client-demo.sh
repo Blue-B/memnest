@@ -130,7 +130,7 @@ This does not show that an autonomous agent will decide to save, search, or appl
 # Asciicast v2 is JSON Lines. Timing is editorially paced to ~45 seconds; all
 # displayed IDs and response fields come from the raw files written above.
 events = [
-    (0.2, "$ ./docs/run-independent-client-demo.sh demo-evidence\r\n"),
+    (0.2, "$ ./docs/notes/run-independent-client-demo.sh demo-evidence\r\n"),
     (2.5, "TRANSPORT PROOF — no agent or LLM is running\r\n\r\n"),
     (6.0, "Client A: MCP over Streamable HTTP → memory_remember\r\n"),
     (10.0, f"decision: {text}\r\n"),
@@ -164,7 +164,7 @@ manifest = {
     "verification": {"same_id": True, "exact_text": True, "codex_transcript_fixture_retrieved": True},
     "scope": "transport/parser-level write and retrieval; no autonomous agent behavior tested",
     "files": {name: hashlib.sha256((out / name).read_bytes()).hexdigest() for name in files},
-    "recorder": str(pathlib.Path("docs/run-independent-client-demo.sh")),
+    "recorder": str(pathlib.Path("docs/notes/run-independent-client-demo.sh")),
 }
 (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 print(f"PASS: Client B retrieved Client A memory {memory_id}")
