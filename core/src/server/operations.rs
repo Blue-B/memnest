@@ -582,6 +582,10 @@ async fn unknown_project(
     scope: &SearchScope,
 ) -> Option<String> {
     let name = scope.projects()?.first()?.clone();
+    // These exist from the start and may be empty.
+    if name == "playbook" || crate::models::TASK_CARD_PROJECTS.contains(&name.as_str()) {
+        return None;
+    }
     let sys = system.read().await;
     let records = sys.db.read().await.chunk_count_by_project(&name).ok()?;
     (records == 0).then(|| {
