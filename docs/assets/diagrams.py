@@ -94,7 +94,7 @@ def architecture(theme, t):
     d.arrow("M622 457H734", t("write, read", "쓰기, 읽기"), (681, 448))
     # Capture
     d.box(16, 572, 206, 84, t("Session files", "세션 파일"), t("written by Claude Code,", "Claude Code, Codex, pi가"), t("Codex and pi", "남기는 파일"))
-    d.box(312, 572, 330, 84, "memnest watch", t("looks for new lines every 5 seconds,", "5초마다 새로 추가된 줄을 찾아"), t("sends messages to the server", "메시지를 서버로 보냄"), mono=True)
+    d.box(312, 572, 330, 84, "memnest watch", t("reads the new lines when a file changes,", "파일이 바뀌면 새로 추가된 줄만 읽어"), t("sends messages to the server", "메시지를 서버로 보냄"), mono=True)
     d.arrow("M222 614H306")
     d.arrow("M477 572V506", t("new messages", "새 메시지"), (487, 542), "start")
     d.box(724, 572, 220, 84, "~/.memnest.backups", t("one compressed copy a day", "하루 한 번 압축 백업"), mono=True)

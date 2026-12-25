@@ -15,7 +15,10 @@
 //! sits in, so `--path` can point at a transcript anywhere.
 //!
 //! Start at the end of existing files unless `backfill` is set. A new session
-//! created while watching is read from its first turn, even between polls.
+//! created while watching is read from its first turn.
+//!
+//! The operating system reports which files change, so an idle watcher does not
+//! keep listing folders. Listings remain as a safety net, see `FULL_SCAN`.
 
 pub mod search;
 
@@ -30,7 +33,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, Metadata as FileMetadata};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 /// Transcript locations checked when no `--path` is given.
 const DEFAULT_ROOTS: &[&str] = &[".claude/projects", ".pi/agent/sessions", ".codex/sessions"];
@@ -46,6 +50,17 @@ const MAX_JSONL_LINE_BYTES: usize = 16 * 1024 * 1024;
 /// Bytes read from one file per cycle. A first `backfill` pass over a large
 /// transcript is spread across cycles instead of loaded at once.
 const MAX_BYTES_PER_CYCLE: u64 = 4 * 1024 * 1024;
+
+/// Every transcript is listed this often even when the operating system reports
+/// changes, because some file systems (network drives, WSL's /mnt/c) do not.
+const FULL_SCAN: Duration = Duration::from_secs(60);
+
+/// A file that changed this recently is checked on every pass. Windows reports
+/// writes late while the writer keeps the file open.
+const HOT: Duration = Duration::from_secs(10 * 60);
+
+/// Collects the burst of writes that one answer causes.
+const SETTLE: Duration = Duration::from_secs(1);
 
 /// Look ahead from a new Claude prompt, not from the start of the transcript.
 const PROMPT_SCAN_LINES: usize = 200;
@@ -1382,6 +1397,116 @@ pub async fn import_history(url: Option<&str>, paths: &[String], dry_run: bool) 
     }))
 }
 
+/// What the operating system reported since the last pass.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Reported {
+    /// Transcripts that changed and folders that appeared.
+    paths: BTreeSet<PathBuf>,
+    /// Reports were lost, so every folder has to be listed.
+    lost: bool,
+}
+
+impl Reported {
+    fn note(&mut self, event: notify::Result<notify::Event>) {
+        let Ok(event) = event else {
+            self.lost = true;
+            return;
+        };
+        self.lost |= event.need_rescan();
+        if event.kind.is_access() || event.kind.is_remove() {
+            return;
+        }
+        // Windows also reports a folder as modified whenever a file in it is.
+        let appeared = !event.kind.is_modify()
+            || matches!(
+                event.kind,
+                notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
+            );
+        self.paths.extend(event.paths.into_iter().filter(|path| {
+            (path.extension().is_some_and(|ext| ext == "jsonl") || (appeared && path.is_dir()))
+                && !path.is_symlink()
+        }));
+    }
+}
+
+/// Reports changes under the roots, so that a pass reads only the files that
+/// changed. Reports are hints: `sweep` still decides what is new.
+struct Reporter {
+    watcher: Option<notify::RecommendedWatcher>,
+    /// Roots without a watch: not created yet, or refused by the system.
+    missing: Vec<PathBuf>,
+    reported: Arc<Mutex<Reported>>,
+    wake: Arc<tokio::sync::Notify>,
+}
+
+impl Reporter {
+    fn new(roots: &[PathBuf]) -> Self {
+        let reported = Arc::new(Mutex::new(Reported::default()));
+        let wake = Arc::new(tokio::sync::Notify::new());
+        let (sink, bell) = (reported.clone(), wake.clone());
+        let kinds = notify::EventKindMask::CREATE
+            | notify::EventKindMask::MODIFY_DATA
+            | notify::EventKindMask::MODIFY_NAME;
+        let watcher = <notify::RecommendedWatcher as notify::Watcher>::new(
+            move |event| {
+                let mut reported = sink.lock().unwrap_or_else(PoisonError::into_inner);
+                reported.note(event);
+                if *reported != Reported::default() {
+                    bell.notify_one();
+                }
+            },
+            notify::Config::default()
+                .with_follow_symlinks(false)
+                .with_event_kinds(kinds),
+        );
+        if let Err(error) = &watcher {
+            tracing::warn!("watch: no change reports, listing folders instead ({error})");
+        }
+        let mut reporter = Self {
+            watcher: watcher.ok(),
+            missing: roots.to_vec(),
+            reported,
+            wake,
+        };
+        reporter.attach();
+        reporter
+    }
+
+    /// Watch roots that exist by now. An agent may be installed later.
+    fn attach(&mut self) {
+        let Some(watcher) = &mut self.watcher else {
+            return;
+        };
+        self.missing.retain(|root| {
+            if !root.exists() {
+                return true;
+            }
+            match notify::Watcher::watch(watcher, root, notify::RecursiveMode::Recursive) {
+                Ok(()) => false,
+                Err(error) => {
+                    tracing::warn!("watch: no change reports for {} ({error})", root.display());
+                    true
+                }
+            }
+        });
+    }
+
+    /// Every existing root reports its changes.
+    fn complete(&self) -> bool {
+        self.watcher.is_some() && !self.missing.iter().any(|root| root.exists())
+    }
+
+    fn take(&self) -> Reported {
+        std::mem::take(&mut *self.reported.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+fn recently_modified(path: &str) -> bool {
+    std::fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .is_ok_and(|at| at.elapsed().is_ok_and(|age| age < HOT))
+}
+
 /// Entry point for the continuous/incremental `watch` subcommand.
 pub async fn run(
     url: Option<&str>,
@@ -1466,16 +1591,61 @@ pub async fn run(
     } else {
         touch_state(&state_path)?;
     }
-    let mut initial = true;
+    // Attach before the first listing, so nothing can change unnoticed between.
+    let mut reporter = (!once).then(|| Reporter::new(&roots));
+    let mut hot: BTreeSet<String> = BTreeSet::new();
+    let mut listed: Option<Instant> = None;
+    let mut lost = false;
+    let mut worked: Option<Instant> = None;
     loop {
+        let mut reported = reporter.as_ref().map(Reporter::take).unwrap_or_default();
+        lost |= reported.lost;
+        // Cursors are stored under the name a listing gives. Only Linux is sure
+        // to report that same name, so elsewhere a new name means a listing.
+        if !cfg!(target_os = "linux") {
+            let before = reported.paths.len();
+            reported
+                .paths
+                .retain(|path| state.files.contains_key(&*path.to_string_lossy()));
+            lost |= reported.paths.len() < before;
+        }
+        let every = if lost || !reporter.as_ref().is_some_and(Reporter::complete) {
+            interval
+        } else {
+            FULL_SCAN.max(interval)
+        };
+        let full = listed.is_none_or(|at| at.elapsed() >= every);
+        let targets: Vec<PathBuf> = if full {
+            lost = false;
+            if let Some(reporter) = &mut reporter {
+                reporter.attach();
+            }
+            roots.clone()
+        } else {
+            hot.retain(|path| recently_modified(path));
+            hot.iter()
+                .map(PathBuf::from)
+                .chain(reported.paths)
+                .collect()
+        };
         let (stored, changed) = sweep(
-            &client, &base_url, &roots, &mut state, backfill, started, initial,
+            &client,
+            &base_url,
+            &targets,
+            &mut state,
+            backfill,
+            started,
+            listed.is_none(),
         )
         .await;
-        initial = false;
+        if full {
+            listed = Some(Instant::now());
+        }
         if !changed.is_empty() {
             // Stop on failure. Restart from committed positions, never from unsaved memory.
             write_rows(&mut db, changed.iter().map(|k| (k, &state.files[k])), false)?;
+            hot.extend(changed);
+            worked = Some(Instant::now());
         }
         if stored > 0 {
             state.last_stored_at = Some(Utc::now());
@@ -1484,10 +1654,17 @@ pub async fn run(
         } else {
             touch_state(&state_path)?;
         }
-        if once {
+        let Some(reporter) = &reporter else {
             return Ok(());
+        };
+        tokio::select! {
+            // At once after a pause, otherwise at the usual pace.
+            () = reporter.wake.notified() => {
+                let rest = worked.map_or(SETTLE, |at| interval.saturating_sub(at.elapsed()));
+                tokio::time::sleep(rest.max(SETTLE)).await;
+            }
+            () = tokio::time::sleep(interval) => {}
         }
-        tokio::time::sleep(interval).await;
     }
 }
 
@@ -1497,6 +1674,47 @@ mod tests {
     use std::io::Write;
 
     const BODY: &str = "the deploy port is eight three two zero";
+
+    #[tokio::test]
+    async fn reports_changed_transcripts_and_new_folders_only() -> Result<()> {
+        async fn next(reporter: &Reporter) -> Reported {
+            let _ = tokio::time::timeout(Duration::from_secs(10), reporter.wake.notified()).await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            reporter.take()
+        }
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?.join("sessions");
+        let later = root.with_file_name("later");
+        std::fs::create_dir(&root)?;
+        let file = root.join("a.jsonl");
+        std::fs::write(&file, "one\n")?;
+
+        let mut reporter = Reporter::new(&[root.clone(), later.clone()]);
+        assert!(reporter.complete(), "a root that does not exist is normal");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        reporter.take();
+
+        std::fs::write(root.join("notes.md"), "not a transcript")?;
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&file)?
+            .write_all(b"two\n")?;
+        let seen = next(&reporter).await;
+        assert_eq!(seen.paths, BTreeSet::from([file]));
+        assert!(!seen.lost);
+
+        let project = root.join("project");
+        std::fs::create_dir(&project)?;
+        assert!(next(&reporter).await.paths.contains(&project));
+
+        std::fs::create_dir(&later)?;
+        assert!(!reporter.complete(), "an unwatched root needs listing");
+        reporter.attach();
+        assert!(reporter.complete());
+        std::fs::write(later.join("b.jsonl"), "one\n")?;
+        assert!(next(&reporter).await.paths.contains(&later.join("b.jsonl")));
+        Ok(())
+    }
 
     fn claude_line(role: &str, text: &str) -> String {
         json!({

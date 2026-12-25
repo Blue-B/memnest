@@ -118,7 +118,7 @@ enum CliCommand {
         /// Exit after one pass; with --backfill, replay all selected history without changing watch cursors.
         #[arg(long)]
         once: bool,
-        /// Seconds between passes.
+        /// Seconds between checks of the files in use, and between full listings where the system reports no changes.
         #[arg(long, default_value_t = 5)]
         interval: u64,
         /// Read new files from the start. With --once, replay even previously tracked files (explicit absolute --path required).

@@ -4,6 +4,12 @@
 
 All notable changes to the `memnest` Rust engine are recorded here.
 
+## [Unreleased]
+
+### Changed
+
+- The watcher is told by the operating system which session files change. It used to list every session folder every 5 seconds. With 3,600 session files and several agents at work it used 0.5 s of processor time in 143 seconds instead of 4.1 s, and a message sent after a pause is stored after 1 second instead of up to 5. All folders are still listed once a minute, because network drives and WSL's `/mnt/c` report nothing.
+
 ## [0.8.0] - 2026-12-25
 
 ### Added

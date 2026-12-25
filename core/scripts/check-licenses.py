@@ -14,6 +14,8 @@ ALLOWED = (
     "MPL-2.0",
     "CDLA-Permissive-2.0",
     "Unlicense",
+    "CC0-1.0",
+    "BSL-1.0",  # Boost, not the Business Source License (BUSL)
 )
 
 DENIED_MARKERS = (

@@ -33,7 +33,7 @@ Three pages go further:
 ## From a message to an answer
 
 1. You talk to an agent. It writes the conversation to its own session file, as it always does.
-2. Within about five seconds `memnest watch` reads the new lines and posts the visible messages to the server. Reasoning, tool output and images are left out.
+2. The operating system tells `memnest watch` that the file changed. It reads only the new lines, one to five seconds later, and posts the visible messages to the server. Reasoning, tool output and images are left out.
 3. The server masks anything that looks like a credential, computes an embedding and saves the message in SQLite. The search indexes follow.
 4. Later, any connected agent calls `memory_search`. The server compares the question by meaning and by words, merges both lists and returns the best three records with their IDs.
 5. The agent answers from those records, or opens the full text with `memory_get`.
