@@ -4,6 +4,29 @@
 
 All notable changes to the `memnest` Rust engine are recorded here.
 
+## [0.8.2] - 2026-12-26
+
+### Fixed
+
+- **New installations had no memory tools in Claude Code.** Claude Code skips an MCP entry that has a `url` but no `type`, and that is what setup wrote. Setup now writes `"type": "http"` and repairs its older entries. If `claude mcp list` does not show memnest as connected, run the installer again.
+- **Recent Codex conversations were not captured.** Codex changed the format of its session files in August 2026. To add what was missed, run `memnest watch --path ~/.codex/sessions --backfill --once` with the absolute path.
+- **Questions in Japanese and Chinese returned almost nothing.** A sentence without spaces counted as one keyword, and one keyword switched the search by meaning off. For 300 Japanese questions about Japanese text, the right one is now among the first five for 94% instead of 1%. A single word that is misspelled or in another language finds something now, too.
+- Korean words of two syllables such as 경로 or 회의 found nothing when they were the whole question.
+- A conversation that began while the watcher was stopped, for example during an update, lost its first messages. After restoring a backup, conversations that began later are read as well.
+- If the store was lost and a new one grew in its place, the last backup of the old store was deleted once the new one passed half its size. It now stays until you delete it, and `memnest status` names it.
+- An update could bring back a memory that was deleted at the same moment.
+- More credentials are masked before they are stored: new GitHub App tokens, AWS CLI output, URLs with a password but no user, encrypted private keys. Code such as `cancel_token: CancellationToken` is no longer masked.
+- 0.8.1 read large old files slowly with a running `watch --backfill`, and was up to a minute late after a watched folder was deleted and made again.
+- A renamed session file was stored twice.
+
+### Changed
+
+- Results of `memory_search` start with the date. Imported conversations keep the date they took place.
+- `memory_search` and `memory_remember` ask for `cwd`, which agents often left out on the first call. A save without a folder is refused instead of going where no folder search looks. An unknown project name is reported instead of `no results`.
+- Uninstalling takes memnest out of the settings of Claude Code, Codex and Cursor and leaves everything else there as it is.
+- Codex is connected with Python 3.10 and older, too. The installer says that it downloads the model, waits up to an hour, and explains a failed download.
+- `memnest status` reports when another program uses the port. Errors caused by a missing model or a full disk say so.
+
 ## [0.8.1] - 2026-12-26
 
 ### Changed

@@ -52,7 +52,7 @@ The installer starts the service and connects Claude Code, Codex and Cursor. It 
 For pi, add the extension:
 
 ```bash
-pi install npm:pi-memnest@0.8.0
+pi install npm:pi-memnest@0.8.2
 ```
 
 It also downloads the embedding model, about 1.1 GB. See [installation](docs/install.md) for requirements, upgrades and other setups.

@@ -47,7 +47,7 @@ irm https://raw.githubusercontent.com/Blue-B/memnest/main/core/scripts/install.p
 ## pi
 
 ```bash
-pi install npm:pi-memnest@0.8.0
+pi install npm:pi-memnest@0.8.2
 ```
 
 pi에서 `/memnest`를 입력하면 연결 상태가 나옵니다.
@@ -105,7 +105,7 @@ cargo build --release
 scripts/setup.sh --user --bin target/release/memnest
 ```
 
-**특정 버전 설치.** `bash` 앞에 `VERSION=v0.8.1`을 붙이세요. Windows에서는 `$env:MEMNEST_VERSION`을 설정합니다.
+**특정 버전 설치.** `bash` 앞에 `VERSION=v0.8.2`을 붙이세요. Windows에서는 `$env:MEMNEST_VERSION`을 설정합니다.
 
 **포트 바꾸기.** Linux와 macOS는 `MEMNEST_PORT=3222 scripts/setup.sh …`, Windows는 다음과 같습니다.
 

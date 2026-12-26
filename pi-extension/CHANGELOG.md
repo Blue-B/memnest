@@ -4,6 +4,10 @@
 
 All notable changes to `pi-memnest` are recorded here.
 
+## [0.8.2] - 2026-12-26
+
+- `memory_search` results start with the date of the record.
+
 ## [0.8.0] - 2026-12-25
 
 - Sending a prompt wakes an idle core, so the first `memory_search` no longer waits about 2 seconds for its model. Needs core 0.8.0.

@@ -119,7 +119,8 @@ def run():
                 "/search", {"query": query, "project": project, "n_results": 10}
             )
             assert status == 200, result
-            return {row["id"] for row in result["results"]}
+            # A search also returns records that are only close in meaning.
+            return {row["id"] for row in result["results"] if query in row["document"]}
 
         def stop():
             nonlocal child

@@ -313,7 +313,8 @@ def run():
                 code, context = request(
                     "/context",
                     {
-                        "query": "outcomemarker",
+                        # /context returns only what is on the topic of the prompt.
+                        "query": "outcomemarker retry dependency build",
                         "project": "alpha",
                         "n_results": 10,
                         "max_chars": 12000,
@@ -328,7 +329,11 @@ def run():
                 mcp("memory_delete", {"id": ids[0]})
                 assert ids[0] not in {r["id"] for r in search()}
                 code, after_delete = request(
-                    "/context", {"query": "outcomemarker", "project": "alpha"}
+                    "/context",
+                    {
+                        "query": "outcomemarker retry dependency build",
+                        "project": "alpha",
+                    },
                 )
                 assert code == 200
                 assert ids[0] not in {r["id"] for r in after_delete["memories"]}

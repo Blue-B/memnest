@@ -52,7 +52,7 @@ irm https://raw.githubusercontent.com/Blue-B/memnest/main/core/scripts/install.p
 pi에는 확장을 설치합니다.
 
 ```bash
-pi install npm:pi-memnest@0.8.0
+pi install npm:pi-memnest@0.8.2
 ```
 
 약 1.1GB인 임베딩 모델도 이때 내려받습니다. 필요한 환경, 업그레이드, 다른 설치 방법은 [설치 문서](docs/install.ko.md)에 있습니다.
